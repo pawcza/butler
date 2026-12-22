@@ -1,20 +1,41 @@
 <script setup lang="ts">
+import { ArrowUp, CalendarCheck, Globe, Lightbulb, Mic, Square, Timer, Wrench } from 'lucide-vue-next'
 import type { LogItem } from '~/composables/useVoice'
-import { renderInlineMarkdown, truncatePreview, type TextMark } from '~/shared/text'
+import { renderInlineMarkdown, type TextMark } from '~/shared/text'
+import { timeOfDay } from '~/utils/chat-dates'
+import { toolKind, toolLabel } from '~/utils/tool-label'
 import type { SpeechProgress } from '~/utils/speech-player'
 
 const props = defineProps<{
   log: readonly LogItem[]
-  /** How far speech has got, to show which words are read, being read and still to come. */
+  /** How far speech has got, to show which words are read and being read. */
   speech: SpeechProgress | null
   canSend: boolean
+  /** What the main button does when the field is empty. */
+  mode: 'talk' | 'listening' | 'stop' | 'wait'
 }>()
 
 const emit = defineEmits<{
   (e: 'pressStart', ev: PointerEvent): void
   (e: 'pressEnd'): void
+  (e: 'stop'): void
   (e: 'send', text: string): void
 }>()
+
+const TOOL_ICONS = { calendar: CalendarCheck, light: Lightbulb, search: Globe, timer: Timer, other: Wrench }
+
+/** Tool output is for the model; only a failure is worth showing. */
+const rows = computed(() => {
+  let speaker: 'you' | 'butler' | null = null
+  return props.log
+    .filter((item) => item.kind !== 'tool_output' || item.text.startsWith('Error:'))
+    .map((item) => {
+      const who: 'you' | 'butler' = item.kind === 'user' ? 'you' : 'butler'
+      const first = who !== speaker
+      speaker = who
+      return { item, who, first }
+    })
+})
 
 /** A reply bubble's HTML. While it is spoken, each word is marked as read or as the one being read. */
 function messageHtml(item: LogItem): string {
@@ -35,12 +56,18 @@ function messageHtml(item: LogItem): string {
 const draft = ref('')
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 
+/** What the button is right now: typed text turns it into Send. */
+const button = computed(() => (props.mode !== 'listening' && draft.value.trim() && props.canSend ? 'send' : props.mode))
+const LABELS = { talk: 'Hold to speak', send: 'Send', listening: 'Listening', stop: 'Stop', wait: 'Working' }
+const placeholder = computed(() =>
+  props.mode === 'listening' ? 'Release to send' : props.mode === 'stop' ? 'Hold the button to talk over' : 'Type to Butler')
+
 function onSend(): void {
   const text = draft.value.trim()
   if (!text || !props.canSend) return
   emit('send', text)
   draft.value = ''
-  autoResize()
+  void nextTick(autoResize)
 }
 
 function autoResize(): void {
@@ -50,6 +77,19 @@ function autoResize(): void {
   el.style.height = `${Math.min(el.scrollHeight, 140)}px`
 }
 
+function onPointerDown(e: PointerEvent): void {
+  if (button.value === 'send' || button.value === 'wait') return
+  // keeps the release coming here even when the pointer slides off the button
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  emit('pressStart', e)
+}
+
+function onClick(e: MouseEvent): void {
+  if (button.value === 'send') onSend()
+  // from the keyboard there is no pointer to hold
+  else if (button.value === 'stop' && e.detail === 0) emit('stop')
+}
+
 const scrollEl = ref<HTMLElement | null>(null)
 /** User may have scrolled up to read history — don't yank them back to bottom on each delta. */
 const autoStickBottom = ref(true)
@@ -57,7 +97,7 @@ const autoStickBottom = ref(true)
 function onScroll(): void {
   const el = scrollEl.value
   if (!el) return
-  autoStickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  autoStickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 180
 }
 
 // Appends do a smooth scroll for the reveal; mid-stream text growth uses auto to avoid jitter.
@@ -72,154 +112,40 @@ watch(
     scrollEl.value?.scrollTo({ top: scrollEl.value.scrollHeight, behavior: appended ? 'smooth' : 'auto' })
   },
 )
-
-// Press-to-speak on the chat surface. Links stay clickable; scroll keeps working because we
-// don't preventDefault (pointercancel from a touch-scroll aborts the recording).
-function onPointerDown(e: PointerEvent): void {
-  if ((e.target as HTMLElement | null)?.closest('a')) return
-  emit('pressStart', e)
-}
-function onPointerUp(e: PointerEvent): void {
-  if ((e.target as HTMLElement | null)?.closest('a')) return
-  emit('pressEnd')
-}
-function onPointerCancel(): void {
-  emit('pressEnd')
-}
 </script>
 
 <template>
-  <div
-    class="fixed inset-x-0 z-30 pointer-events-none"
-    :style="{ bottom: 'calc(3.5rem + env(safe-area-inset-bottom, 0px))' }"
-  >
-    <div class="mx-auto max-w-[1080px] px-4 flex flex-col gap-2">
-      <div
-        v-if="log.length > 0"
-        ref="scrollEl"
-        class="chat-log-scroll pointer-events-auto max-h-[50vh] overflow-y-auto overscroll-contain"
-        @scroll="onScroll"
-        @pointerdown="onPointerDown"
-        @pointerup="onPointerUp"
-        @pointercancel="onPointerCancel"
-      >
-        <TransitionGroup
-          tag="div"
-          name="bubble"
-          class="flex flex-col gap-2 py-12"
-        >
-          <div
-            v-for="item in log"
-            :key="item.id"
-            :class="item.kind === 'user' ? 'flex justify-end' : 'flex justify-start'"
-          >
-            <div
-              v-if="item.kind === 'user'"
-              class="backdrop-blur-xl bg-white/10 border border-white/15 rounded-xl rounded-br-sm px-4 py-2.5 shadow-[0_4px_24px_rgba(0,0,0,0.3)] max-w-[85%]"
-            >
-              <p class="text-sm font-mono text-gray-100 leading-relaxed">
-                {{ item.text }}<span
-                  v-if="item.streaming"
-                  class="inline-block w-[2px] h-[14px] bg-white/70 ml-0.5 align-middle animate-pulse"
-                />
-              </p>
-            </div>
-            <div
-              v-else-if="item.kind === 'message'"
-              class="backdrop-blur-xl bg-black/60 border border-white/10 rounded-xl rounded-bl-sm px-4 py-2.5 shadow-[0_4px_24px_rgba(0,0,0,0.5)] max-w-[85%]"
-            >
-              <p class="chat-md text-sm font-mono text-gray-100 leading-relaxed whitespace-pre-wrap">
-                <span v-html="messageHtml(item)" /><span
-                  v-if="item.streaming"
-                  class="inline-block w-[2px] h-[14px] bg-white/70 ml-0.5 align-middle animate-pulse"
-                />
-              </p>
-            </div>
-            <div
-              v-else
-              class="backdrop-blur-md bg-black/40 border border-white/5 rounded-lg px-3 py-1.5 max-w-[85%]"
-            >
-              <p class="text-xs font-mono text-gray-400 leading-relaxed">
-                <span class="text-gray-300">{{ item.kind === 'tool_call' ? '→' : '←' }}</span>
-                <template v-if="item.kind === 'tool_call'">
-                  {{ ' ' }}{{ item.tool ?? 'tool' }}<span v-if="item.text" class="text-gray-400"> ({{ truncatePreview(item.text, 80) }})</span><span v-if="item.streaming" class="text-gray-400"> …</span>
-                </template>
-                <template v-else>
-                  {{ ' ' }}{{ truncatePreview(item.text, 140) }}
-                </template>
-              </p>
-            </div>
-          </div>
-        </TransitionGroup>
-      </div>
-
-      <div class="pointer-events-auto">
-        <textarea
-          ref="textareaEl"
-          v-model="draft"
-          rows="1"
-          :disabled="!canSend"
-          placeholder="Type to Butler, or hold to speak…"
-          class="chat-input w-full resize-none backdrop-blur-xl bg-black/50 border border-white/10 focus:border-white/30 focus:outline-none rounded-xl px-4 py-2.5 text-sm font-mono text-gray-100 placeholder:text-gray-400 leading-relaxed transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          @input="autoResize"
-          @keydown.enter.exact.prevent="onSend"
-        />
-      </div>
+  <main class="talk">
+    <div ref="scrollEl" class="log" @scroll="onScroll">
+      <template v-for="{ item, who, first } in rows" :key="item.id">
+        <div v-if="first" class="who" :class="who">
+          {{ who === 'you' ? 'You' : 'Butler' }}<time>{{ timeOfDay(new Date(item.at)) }}</time>
+        </div>
+        <div v-if="item.kind === 'user'" class="msg user" :class="{ partial: item.streaming }">{{ item.text }}</div>
+        <div v-else-if="item.kind === 'message'" class="msg" v-html="messageHtml(item)" />
+        <div v-else class="tool" :class="{ failed: item.kind === 'tool_output' }" :title="item.text">
+          <component :is="TOOL_ICONS[toolKind(item.tool ?? '')]" class="lucide" aria-hidden="true" />
+          {{ item.kind === 'tool_output' ? 'That did not work' : toolLabel(item.tool ?? 'tool') }}
+        </div>
+      </template>
     </div>
-  </div>
+
+    <form :data-mode="button" @submit.prevent="onSend">
+      <textarea
+        ref="textareaEl" v-model="draft" rows="1" :placeholder="placeholder" aria-label="Message"
+        @input="autoResize" @keydown.enter.exact.prevent="onSend"
+      />
+      <button
+        type="button" class="hold" :disabled="button === 'wait'"
+        @pointerdown="onPointerDown" @pointerup="emit('pressEnd')" @pointercancel="emit('pressEnd')"
+        @click="onClick" @contextmenu.prevent
+      >
+        <Mic v-if="button === 'talk' || button === 'wait'" class="lucide" aria-hidden="true" />
+        <ArrowUp v-else-if="button === 'send'" class="lucide" aria-hidden="true" />
+        <Square v-else-if="button === 'stop'" class="lucide" fill="currentColor" aria-hidden="true" />
+        <span v-else class="bars" aria-hidden="true"><i /><i /><i /><i /></span>
+        <span>{{ LABELS[button] }}</span>
+      </button>
+    </form>
+  </main>
 </template>
-
-<style scoped>
-.chat-log-scroll {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 48px, black calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, black 48px, black calc(100% - 48px), transparent 100%);
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
-  /* Tell the browser vertical scrolling is a valid gesture here — it fires pointercancel promptly
-     when a touch resolves into a scroll, so we can abort any would-be recording. */
-  touch-action: pan-y;
-}
-.chat-log-scroll::-webkit-scrollbar {
-  width: 4px;
-}
-.chat-log-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.chat-log-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 2px;
-}
-
-.chat-md :deep(.spoken) { @apply text-gray-400; }
-.chat-md :deep(.speaking) { @apply bg-white/20 text-white rounded-sm; }
-.chat-md :deep(strong) { color: rgb(255 255 255 / 0.95); font-weight: 600; }
-.chat-md :deep(em) { font-style: italic; color: rgb(255 255 255 / 0.9); }
-.chat-md :deep(code) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 0 0.25rem;
-  border-radius: 0.25rem;
-  font-size: 0.85em;
-}
-.chat-md :deep(a) {
-  color: rgb(255 255 255 / 0.95);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.bubble-enter-active {
-  transition: opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.bubble-enter-from {
-  opacity: 0;
-  transform: translateY(18px);
-}
-.bubble-enter-to {
-  opacity: 1;
-  transform: translateY(0);
-}
-.bubble-move {
-  transition: transform 0.3s ease-out;
-}
-</style>

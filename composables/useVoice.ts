@@ -13,6 +13,8 @@ export interface LogItem {
   tool?: string
   text: string
   streaming: boolean
+  /** When it was said, in ms since the epoch. */
+  at: number
 }
 
 const STORAGE_KEYS = {
@@ -126,8 +128,8 @@ export function useVoice() {
   /** Butler is speaking, or has speech queued or on its way. */
   const isSpeaking = computed(() => player.active.value || state.value === 'SPEAKING')
 
-  function pushLogItem(item: LogItem): void {
-    chatLog.value.push(item)
+  function pushLogItem(item: Omit<LogItem, 'at'>): void {
+    chatLog.value.push({ ...item, at: Date.now() })
     const excess = chatLog.value.length - MAX_LOG_ITEMS
     if (excess > 0) chatLog.value.splice(0, excess)
   }
@@ -245,7 +247,7 @@ export function useVoice() {
         player.accept()
         break
       case 'block_start': {
-        const item: LogItem = {
+        const item: Omit<LogItem, 'at'> = {
           id: event.blockId,
           kind: event.kind,
           text: '',
@@ -645,6 +647,7 @@ export function useVoice() {
         kind: m.role === 'user' ? 'user' : 'message',
         text: m.content,
         streaming: false,
+        at: Date.parse(m.createdAt),
       }))
       conversationId.value = thread.conversation.id
       setUrlConversation(thread.conversation.id)

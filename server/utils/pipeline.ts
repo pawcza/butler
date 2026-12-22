@@ -5,6 +5,7 @@ import { config } from './config'
 import { conversationStore } from './conversations'
 import { LiveTranscription } from './live-transcription'
 import { LlmAbortedError, buildMessages, respond } from './llm'
+import { streamAgUiTurn } from './ag-ui'
 import { createLog } from './log'
 import { mcpToolbox } from './mcp'
 import type { SessionManager } from './session'
@@ -221,7 +222,8 @@ export async function processCommand(
         speech?.speak(blockId, blockText, voiceFor(language))
       },
     }, {
-      baseUrl: config.LLM_BASE_URL,
+      baseUrl: config.AG_UI_URL ?? config.LLM_BASE_URL,
+      ...(config.AG_UI_URL ? { streamTurn: streamAgUiTurn, threadId } : {}),
       apiKey: config.LLM_API_KEY,
       model: config.LLM_MODEL,
       tools: mcpToolbox,

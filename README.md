@@ -1,23 +1,23 @@
 # Butler
 
-A self-hosted voice assistant with a living particle avatar. Bring any OpenAI-compatible model and talk to it in your browser.
+A self-hosted voice assistant with a ferrofluid face. Point it at a model or an agent, over the OpenAI API or AG-UI, and talk to it in your browser.
 
-![Butler responds to a message while its particle avatar animates](docs/demo.gif)
+Butler is the face: it listens, shows the conversation and speaks. The thinking happens in whatever you point it at.
 
-[View a screenshot](docs/screenshot.png). The conversation shown uses the local mock server.
+![Butler answering, with its ferrofluid shape above the chat](docs/screenshot.png)
 
 - **Talk or type:** hold click or space to speak, say the wake word, or use the chat box.
-- **Any model:** Ollama, OpenAI or anything with a streaming `/chat/completions`.
+- **Any brain:** Ollama, OpenAI, an agent, or anything else with a streaming `/chat/completions` or an AG-UI endpoint.
 - **Answers out loud:** it starts speaking while the model is still writing, sentence by sentence, and highlights the word it is on. Stop it (button or Escape), pause it, or talk over it.
 - **Tools:** connect MCP servers and the model can use them.
 
-Built with Nuxt, Vue, TypeScript and three.js.
+Built with Nuxt, Vue, TypeScript and WebGL2.
 
 ## How it works
 
 - **A streaming voice pipeline:** the browser sends microphone audio over WebSocket. The server transcribes it, streams a model response and queues sentences for speech as they become available.
 - **Interruptible by design:** a new utterance can stop playback and cancel a response in progress, including a pending tool call. Text already received remains in the conversation.
-- **An animated interface:** a three.js particle avatar changes shape with the assistant's state; the chat highlights an estimate of the words being spoken.
+- **An animated interface:** a liquid shape and its droplets change with the assistant's state; the chat highlights an estimate of the words being spoken.
 - **Open integrations:** the model and optional speech services use OpenAI-compatible endpoints. MCP servers can supply tools over stdio or HTTP.
 - **Testable boundaries:** speech and transcription components accept injected engines, and the tests use a scripted OpenAI-compatible server and an MCP fixture instead of real model calls.
 
@@ -66,6 +66,26 @@ Optional request settings, each sent only when set:
 - `LLM_PERSONA_EVENTS`: `1` sends `x-persona-events: 1`, so a persona server adds its named events and the tools it runs itself show as they run. Leave it empty for any other server.
 
 If your server runs tools itself and streams `persona.tool_activity` events (`{"name": "...", "phase": "start" | "end", "label": "..."}`), Butler shows them like its own tool calls. Servers that don't send them are unaffected.
+
+## Brains
+
+Butler speaks two protocols. Both get the same face, voice, chat history and MCP tools.
+
+**OpenAI Chat Completions** is the default: set `LLM_BASE_URL` (ending in `/v1`), `LLM_MODEL` and, if needed, `LLM_API_KEY`. Models and most agent servers offer it, among them OpenClaw (its HTTP endpoint is off until you enable it) and Hermes.
+
+**[AG-UI](https://docs.ag-ui.com)** is made for agents and the interfaces in front of them: set `AG_UI_URL` to the agent's full endpoint. `LLM_MODEL` and `LLM_USER` go in `forwardedProps`. Tools the agent runs itself show as they run. Butler cannot yet answer an agent that stops to ask for approval.
+
+For persona, create an app key and set:
+
+```bash
+AG_UI_URL=https://<your persona>/v1/ag-ui
+LLM_API_KEY=<app key>
+LLM_MODEL=persona/butler
+LLM_USER=<a stable id, letters, digits, - and _>
+LLM_SYSTEM_PROMPT=
+```
+
+A persona server without the AG-UI endpoint works over Chat Completions, with `LLM_PERSONA_EVENTS=1`. Leave `MCP_SERVERS` empty when the brain has its own tools: persona also refuses more than 16 tools from a client, or a tool description over 1024 characters.
 
 ## Tools
 

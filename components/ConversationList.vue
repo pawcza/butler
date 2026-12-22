@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { MessagesSquare, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { chatGroup, chatStamp, type ChatGroup } from '~/utils/chat-dates'
 import type { ConversationPage, ConversationSummary } from '~/shared/types'
 
 const props = defineProps<{
@@ -13,9 +15,12 @@ const emit = defineEmits<{
   deleted: [id: string]
 }>()
 
-const isOpen = ref(false)
-const triggerEl = ref<HTMLButtonElement | null>(null)
-const panelEl = ref<HTMLDivElement | null>(null)
+const dialogEl = ref<HTMLDialogElement | null>(null)
+const searchEl = ref<HTMLInputElement | null>(null)
+const titleEl = ref<HTMLElement | null>(null)
+const query = ref('')
+/** The chat whose bin has been pressed once, waiting to be confirmed. */
+const doomed = ref<string | null>(null)
 
 const items = ref<ConversationSummary[]>([])
 const hasMore = ref(false)
@@ -40,156 +45,137 @@ async function load(more = false): Promise<void> {
   }
 }
 
-watch(isOpen, (open) => {
-  if (!open) return
+const groups = computed(() => {
+  const wanted = query.value.trim().toLowerCase()
+  const found = items.value.filter((c) => (c.title ?? 'Untitled').toLowerCase().includes(wanted))
+  const byGroup = new Map<ChatGroup, ConversationSummary[]>()
+  for (const conv of found) {
+    const group = chatGroup(new Date(conv.lastMessageAt))
+    byGroup.set(group, [...(byGroup.get(group) ?? []), conv])
+  }
+  return [...byGroup]
+})
+
+async function open(): Promise<void> {
+  query.value = ''
+  doomed.value = null
+  dialogEl.value?.showModal()
+  // on a phone, focusing the search would throw the keyboard over the list
+  ;(matchMedia('(hover: hover)').matches ? searchEl.value : titleEl.value)?.focus()
   void load()
   if (!me.value) {
     $fetch<{ enabled: boolean; name: string | null }>('/api/me')
       .then((data) => { me.value = data })
       .catch(() => {})
   }
-})
+}
+
+const close = (): void => dialogEl.value?.close()
 
 function startNew(): void {
   if (props.disabled) return
   emit('new')
-  isOpen.value = false
+  close()
 }
 
 function pick(id: string): void {
   if (props.disabled) return
   emit('open', id)
-  isOpen.value = false
+  close()
 }
 
 async function remove(conv: ConversationSummary): Promise<void> {
-  if (!window.confirm(`Delete "${conv.title ?? 'Untitled'}"?`)) return
+  if (doomed.value !== conv.id) {
+    doomed.value = conv.id
+    return
+  }
+  doomed.value = null
   try {
     await $fetch(`/api/conversations/${encodeURIComponent(conv.id)}`, { method: 'DELETE' })
     items.value = items.value.filter((c) => c.id !== conv.id)
     emit('deleted', conv.id)
+    searchEl.value?.focus()
   } catch {
     loadError.value = 'Could not delete that conversation'
   }
 }
 
-const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
-function ago(iso: string): string {
-  const minutes = Math.round((new Date(iso).getTime() - Date.now()) / 60_000)
-  if (minutes > -60) return relative.format(minutes, 'minute')
-  const hours = Math.round(minutes / 60)
-  if (hours > -24) return relative.format(hours, 'hour')
-  return relative.format(Math.round(hours / 24), 'day')
-}
+/** The longer the chat, the bigger its drop. */
+const bead = (count: number): string => `${Math.min(20, 7 + Math.sqrt(count) * 2.6)}px`
+const stamp = (conv: ConversationSummary): string =>
+  `${chatStamp(new Date(conv.lastMessageAt))} · ${conv.messageCount} ${conv.messageCount === 1 ? 'message' : 'messages'}`
 
-function handleKeyDown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && isOpen.value) {
-    e.stopPropagation()
-    isOpen.value = false
-    triggerEl.value?.focus()
+/** Arrows walk the list; Enter in the search opens the first match. */
+function onKeyDown(e: KeyboardEvent): void {
+  const rows = [...(dialogEl.value?.querySelectorAll<HTMLButtonElement>('.open') ?? [])]
+  const at = rows.indexOf(document.activeElement as HTMLButtonElement)
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    rows[Math.min(rows.length - 1, at + 1)]?.focus()
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    if (at > 0) rows[at - 1]?.focus()
+    else searchEl.value?.focus()
+  } else if (e.key === 'Enter' && document.activeElement === searchEl.value) {
+    e.preventDefault()
+    rows[0]?.click()
   }
 }
-
-onMounted(() => document.addEventListener('keydown', handleKeyDown, true))
-onUnmounted(() => document.removeEventListener('keydown', handleKeyDown, true))
 </script>
 
 <template>
-  <div class="relative">
-    <button
-      ref="triggerEl"
-      class="min-h-[36px] px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-mono tracking-widest uppercase transition-all duration-200 focus:outline-none focus:ring-1 focus:ring-white/30 active:scale-95 rounded-full border backdrop-blur-xl"
-      :class="isOpen ? 'text-white bg-white/25 border-white/40' : 'text-white bg-white/10 border-white/20 hover:bg-white/20 hover:border-white/30'"
-      :aria-expanded="isOpen"
-      aria-label="Conversations"
-      @click="isOpen = !isOpen"
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-      <span class="hidden sm:inline">Chats</span>
-    </button>
+  <button type="button" class="chats" aria-haspopup="dialog" @click="open">
+    <MessagesSquare class="lucide" aria-hidden="true" />Chats
+  </button>
 
-    <Transition
-      enter-active-class="transition-opacity duration-200"
-      leave-active-class="transition-opacity duration-150"
-      enter-from-class="opacity-0"
-      leave-to-class="opacity-0"
-    >
-      <div v-if="isOpen" class="fixed inset-0 z-40 bg-black/30" @click="isOpen = false" />
-    </Transition>
-
-    <Transition
-      enter-active-class="transition-all duration-200 ease-out"
-      leave-active-class="transition-all duration-150 ease-in"
-      enter-from-class="opacity-0 scale-95 -translate-y-1"
-      leave-to-class="opacity-0 scale-95 -translate-y-1"
-    >
-      <div
-        v-if="isOpen"
-        ref="panelEl"
-        class="absolute right-0 top-full mt-2 z-50 w-80 max-w-[calc(100vw-2rem)] max-h-[520px] flex flex-col rounded-xl backdrop-blur-2xl bg-white/10 border border-white/20 shadow-[0_8px_32px_rgba(255,255,255,0.08)] overflow-hidden"
-      >
-        <div class="shrink-0 flex items-center justify-between px-3 pt-3 pb-2">
-          <span class="text-[10px] font-mono tracking-[0.2em] uppercase text-white/60">Conversations</span>
-          <button
-            class="min-h-[32px] px-3 text-[10px] font-mono tracking-widest uppercase rounded-full border border-white/30 text-gray-100 hover:bg-white/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-1 focus:ring-white/30"
-            :disabled="disabled"
-            @click="startNew"
-          >
-            + New
+  <!-- on body, so the header's button styles don't reach inside -->
+  <ClientOnly><Teleport to="body">
+  <dialog ref="dialogEl" aria-labelledby="chats-title" @click.self="close" @keydown="onKeyDown">
+      <div class="sheet">
+        <div class="sheethead">
+          <h2 id="chats-title" ref="titleEl" tabindex="-1">Chats</h2>
+          <button type="button" class="newchat" :disabled="disabled" @click="startNew">
+            <Plus class="lucide" aria-hidden="true" />New chat
           </button>
+          <button type="button" class="close" aria-label="Close" @click="close"><X class="lucide" aria-hidden="true" /></button>
         </div>
-
-        <div class="flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
-          <p v-if="loadError" class="px-2 py-3 text-[11px] font-mono text-ap-red">{{ loadError }}</p>
-          <p
-            v-else-if="!loading && items.length === 0"
-            class="px-2 py-6 text-center text-[10px] font-mono tracking-wider uppercase text-white/60"
-          >
-            No conversations yet
+        <label class="find">
+          <Search aria-hidden="true" />
+          <input ref="searchEl" v-model="query" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
+        </label>
+        <div class="chatlist">
+          <p v-if="loadError" class="none" role="alert">{{ loadError }}</p>
+          <p v-else-if="!loading && groups.length === 0" class="none">
+            {{ query.trim() ? 'No chat matches that.' : 'No chats yet.' }}
           </p>
-          <ul class="flex flex-col gap-1">
-            <li v-for="conv in items" :key="conv.id" class="group flex items-stretch gap-1">
-              <button
-                class="flex-1 min-w-0 min-h-[44px] text-left px-3 py-2 rounded-lg transition-colors focus:outline-none focus:ring-1 focus:ring-white/30 disabled:cursor-not-allowed"
-                :class="conv.id === activeId ? 'bg-white/20 text-white' : 'text-white/75 hover:bg-white/10 hover:text-white'"
-                :disabled="disabled"
-                @click="pick(conv.id)"
-              >
-                <span class="block truncate text-xs font-mono">{{ conv.title ?? 'Untitled' }}</span>
-                <span class="block text-[10px] font-mono text-white/60">{{ ago(conv.lastMessageAt) }} · {{ conv.messageCount }} msg</span>
-              </button>
-              <button
-                class="shrink-0 w-9 rounded-lg text-white/50 hover:text-ap-red hover:bg-white/10 transition-colors focus:outline-none focus:ring-1 focus:ring-white/30"
-                :aria-label="`Delete ${conv.title ?? 'conversation'}`"
-                @click="remove(conv)"
-              >
-                ×
-              </button>
-            </li>
-          </ul>
-          <button
-            v-if="hasMore"
-            class="w-full mt-1 min-h-[36px] text-[10px] font-mono tracking-widest uppercase text-white/70 hover:text-white rounded-lg hover:bg-white/5 transition-colors disabled:opacity-40"
-            :disabled="loading"
-            @click="load(true)"
-          >
-            {{ loading ? 'Loading…' : 'Older' }}
+          <template v-for="[group, list] in groups" :key="group">
+            <h3>{{ group }}</h3>
+            <ul>
+              <li v-for="conv in list" :key="conv.id" :class="{ on: conv.id === activeId }" @mouseleave="doomed = null">
+                <button type="button" class="open" :disabled="disabled" :aria-current="conv.id === activeId" @click="pick(conv.id)">
+                  <span class="bead"><i :style="{ '--d': bead(conv.messageCount) }" /></span>
+                  <span class="text"><b>{{ conv.title ?? 'Untitled' }}</b><small>{{ stamp(conv) }}</small></span>
+                </button>
+                <button
+                  type="button" class="del" :class="{ sure: doomed === conv.id }"
+                  :aria-label="`${doomed === conv.id ? 'Confirm deleting' : 'Delete'} ${conv.title ?? 'Untitled'}`"
+                  @click="remove(conv)" @blur="doomed = null"
+                >
+                  <template v-if="doomed === conv.id">Delete?</template>
+                  <Trash2 v-else aria-hidden="true" />
+                </button>
+              </li>
+            </ul>
+          </template>
+          <button v-if="hasMore" type="button" class="older" :disabled="loading" @click="load(true)">
+            {{ loading ? 'Loading…' : 'Older chats' }}
           </button>
         </div>
-
-        <div
-          v-if="me?.enabled"
-          class="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-t border-white/10"
-        >
-          <span class="min-w-0 truncate text-[10px] font-mono text-white/60">{{ me.name }}</span>
-          <a
-            href="/auth/logout"
-            class="shrink-0 text-[10px] font-mono tracking-widest uppercase text-white/70 hover:text-white transition-colors focus:outline-none focus:ring-1 focus:ring-white/30 rounded"
-          >
-            Sign out
-          </a>
+        <div v-if="me?.enabled" class="account">
+          <span>{{ me.name }}</span>
+          <a href="/auth/logout">Sign out</a>
         </div>
       </div>
-    </Transition>
-  </div>
+    </dialog>
+  </Teleport></ClientOnly>
 </template>

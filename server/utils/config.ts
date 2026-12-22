@@ -21,6 +21,11 @@ const schema = z.object({
    * show as they run. Only for a server that knows the header (persona); others ignore it.
    */
   LLM_PERSONA_EVENTS: z.enum(['0', '1']).default('0').transform((value) => value === '1'),
+  /**
+   * An AG-UI agent endpoint. Set, butler talks AG-UI to it in place of `/chat/completions`, with
+   * the same LLM_API_KEY, LLM_MODEL, LLM_USER and LLM_LOCALE.
+   */
+  AG_UI_URL: z.string().url('AG_UI_URL must be a valid URL').optional(),
   LLM_MAX_TOOL_ITERATIONS: z.coerce.number().int().min(1).default(8),
   STT_BASE_URL: baseUrl('STT_BASE_URL').optional(),
   STT_API_KEY: z.string().optional(),

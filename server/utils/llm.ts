@@ -62,7 +62,30 @@ export interface RespondOptions {
    * to the stream. Without it the stream is plain OpenAI.
    */
   personaEvents?: boolean
+  /** How one call to the brain is made. The default is a streaming `/chat/completions`. */
+  streamTurn?: TurnStreamer
+  /** The conversation's id, for brains that take one. */
+  threadId?: string
 }
+
+/** What one call to the brain produced: its words, and the tools it wants Butler to run. */
+export interface Turn {
+  text: string
+  paragraphs: string[]
+  toolCalls: ToolCall[]
+}
+
+/**
+ * The adapter between Butler and a brain protocol: one request, its text streamed into blocks, the
+ * brain's own tool activity shown, and the calls to Butler's tools handed back to the loop.
+ * Throws `LlmAbortedError` when the signal aborts it.
+ */
+export type TurnStreamer = (
+  messages: ChatMessage[],
+  tools: ToolDefinition[],
+  handlers: BlockHandlers,
+  options: RespondOptions,
+) => Promise<Turn>
 
 export class LlmAbortedError extends Error {
   /** The message paragraphs the model had finished or begun when it was cut off, in order. */
@@ -272,7 +295,7 @@ const TOOL_ACTIVITY_EVENT = 'persona.tool_activity'
 const RESET_EVENT = 'persona.reset'
 const MAX_TOOL_LABEL_CHARS = 120
 
-function createServerToolTracker(idPrefix: string, handlers: BlockHandlers) {
+export function createServerToolTracker(idPrefix: string, handlers: BlockHandlers) {
   /** Open block ids per tool name, oldest first, so overlapping calls to one tool close in order. */
   const open = new Map<string, string[]>()
   let count = 0
@@ -301,15 +324,41 @@ function createServerToolTracker(idPrefix: string, handlers: BlockHandlers) {
   }
 }
 
-interface Turn {
-  text: string
-  paragraphs: string[]
-  toolCalls: ToolCall[]
-}
-
 function chunkError(chunk: CompletionChunk): string | null {
   if (!chunk.error) return null
   return typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? JSON.stringify(chunk.error))
+}
+
+/** Aborts a request when the turn is aborted, or when the server has gone quiet for too long. */
+export function createStallGuard(options: RespondOptions) {
+  const stallTimeoutMs = options.stallTimeoutMs ?? STALL_TIMEOUT_MS
+  const controller = new AbortController()
+  let stalled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onOuterAbort = (): void => controller.abort()
+  options.signal?.addEventListener('abort', onOuterAbort, { once: true })
+
+  return {
+    signal: controller.signal,
+    /** Any byte from the server restarts the clock. */
+    onActivity(): void {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        stalled = true
+        controller.abort()
+      }, stallTimeoutMs)
+    },
+    /** What to throw for a request that failed. */
+    failure(err: unknown, paragraphs: readonly string[]): unknown {
+      if (options.signal?.aborted) return new LlmAbortedError([...paragraphs])
+      if (stalled) return new Error(`LLM stalled: nothing received for ${Math.round(stallTimeoutMs / 1000)}s`)
+      return err
+    },
+    release(): void {
+      clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onOuterAbort)
+    },
+  }
 }
 
 /** One model call: streams message text into blocks and collects any tool calls. */
@@ -321,19 +370,8 @@ async function streamTurn(
 ): Promise<Turn> {
   if (options.signal?.aborted) throw new LlmAbortedError()
 
-  const stallTimeoutMs = options.stallTimeoutMs ?? STALL_TIMEOUT_MS
-  const controller = new AbortController()
-  let stalled = false
-  let stallTimer: ReturnType<typeof setTimeout> | undefined
-  const onActivity = (): void => {
-    clearTimeout(stallTimer)
-    stallTimer = setTimeout(() => {
-      stalled = true
-      controller.abort()
-    }, stallTimeoutMs)
-  }
-  const onOuterAbort = (): void => controller.abort()
-  options.signal?.addEventListener('abort', onOuterAbort, { once: true })
+  const guard = createStallGuard(options)
+  const { onActivity } = guard
 
   const messageId = `msg-${randomUUID().slice(0, 8)}`
   const chunker = createParagraphChunker(messageId, handlers)
@@ -385,7 +423,7 @@ async function streamTurn(
         ...(options.locale ? { metadata: { locale: options.locale } } : {}),
         ...(tools.length > 0 ? { tools } : {}),
       }),
-      signal: controller.signal,
+      signal: guard.signal,
     })
     onActivity()
 
@@ -420,12 +458,9 @@ async function streamTurn(
   } catch (err) {
     chunker.abandon()
     serverTools.closeAll()
-    if (options.signal?.aborted) throw new LlmAbortedError([...chunker.paragraphs])
-    if (stalled) throw new Error(`LLM stalled: nothing received for ${Math.round(stallTimeoutMs / 1000)}s`)
-    throw err
+    throw guard.failure(err, chunker.paragraphs)
   } finally {
-    clearTimeout(stallTimer)
-    options.signal?.removeEventListener('abort', onOuterAbort)
+    guard.release()
   }
 }
 
@@ -476,10 +511,10 @@ export async function respond(
 
   for (let iteration = 0; ; iteration++) {
     const tools = iteration < maxIterations ? definitions : []
-    log.info(`POST ${options.baseUrl}/chat/completions model=${options.model} messages=${conversation.length} tools=${tools.length}`)
+    log.info(`POST ${options.baseUrl}${options.streamTurn ? '' : '/chat/completions'} model=${options.model} messages=${conversation.length} tools=${tools.length}`)
     let turn: Turn
     try {
-      turn = await streamTurn(conversation, tools, handlers, options)
+      turn = await (options.streamTurn ?? streamTurn)(conversation, tools, handlers, options)
     } catch (err) {
       // an interrupted turn keeps what earlier model calls of it had already written
       throw err instanceof LlmAbortedError ? new LlmAbortedError([...paragraphs, ...err.paragraphs]) : err

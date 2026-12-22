@@ -5,7 +5,7 @@ export default defineNitroPlugin((nitroApp) => {
   void mcpToolbox.connect()
   void warmUp()
 
-  log.ok(`Butler is online. LLM: ${config.LLM_MODEL} at ${config.LLM_BASE_URL}`)
+  log.ok(`Butler is online. ${config.AG_UI_URL ? `AG-UI agent at ${config.AG_UI_URL}` : `LLM: ${config.LLM_MODEL} at ${config.LLM_BASE_URL}`}`)
 })
 
 /**

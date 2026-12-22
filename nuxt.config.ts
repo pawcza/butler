@@ -1,10 +1,11 @@
 export default defineNuxtConfig({
   devtools: { enabled: true },
-  modules: ['@nuxtjs/tailwindcss', '@tresjs/nuxt'],
+  css: ['@fontsource-variable/archivo/wdth.css', '~/assets/butler.css'],
   experimental: { appManifest: false },
   app: {
     head: {
       title: 'Butler',
+      htmlAttrs: { lang: 'en' },
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       ],

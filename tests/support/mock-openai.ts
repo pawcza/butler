@@ -22,7 +22,7 @@ export interface ScriptedResponse {
 
 export interface MockOpenAI {
   url: string
-  /** Bodies of every chat completion request, in order. */
+  /** Bodies of every chat completion or AG-UI request, in order. */
   requests: Array<Record<string, unknown>>
   /** Authorization header of every chat completion request. */
   authorizations: Array<string | undefined>
@@ -75,7 +75,34 @@ function demoResponse(body: Record<string, unknown>): ScriptedResponse {
   return { frames: textFrames(...parts), delayMs: 60 }
 }
 
-/** One second of a quiet sine wave, so the avatar has real audio energy to react to. */
+export const agUiRun = (...events: Frame[]): Frame[] => [
+  { type: 'RUN_STARTED', threadId: 't', runId: 'r' },
+  ...events,
+  { type: 'RUN_FINISHED', threadId: 't', runId: 'r', outcome: { type: 'success' } },
+]
+
+export const agUiText = (messageId: string, ...parts: string[]): Frame[] => [
+  { type: 'TEXT_MESSAGE_START', messageId, role: 'assistant' },
+  ...parts.map((delta) => ({ type: 'TEXT_MESSAGE_CONTENT', messageId, delta })),
+  { type: 'TEXT_MESSAGE_END', messageId },
+]
+
+/** The demo as an agent: it runs a tool of its own, then answers. */
+function agUiDemo(): ScriptedResponse {
+  const parts = DEMO_REPLY.join('\n\n').match(/\S+\s*/g) ?? []
+  const tool = { toolCallId: 'demo-1' }
+  return {
+    frames: agUiRun(
+      { type: 'TOOL_CALL_START', ...tool, toolCallName: 'home_assistant', metadata: { 'persona.label': 'Turning the living room lights down' } },
+      { type: 'TOOL_CALL_END', ...tool },
+      { type: 'TOOL_CALL_RESULT', messageId: 'r1', ...tool, role: 'tool', content: '' },
+      ...agUiText('a1', ...parts),
+    ),
+    delayMs: 60,
+  }
+}
+
+/** One second of a quiet sine wave, so there is something to hear. */
 function sineWav(seconds = 1.5): Buffer {
   const sampleRate = 16000
   const samples = Math.floor(sampleRate * seconds)
@@ -114,7 +141,8 @@ export async function startMockOpenAI(port = 0): Promise<MockOpenAI> {
     authorizations.push(req.headers.authorization)
     const events = req.headers['x-persona-events']
     eventHeaders.push(Array.isArray(events) ? events.join(',') : events)
-    const scripted = queue.shift() ?? demoResponse(body)
+    const agUi = req.url?.startsWith('/v1/ag-ui') ?? false
+    const scripted = queue.shift() ?? (agUi ? agUiDemo() : demoResponse(body))
 
     if (scripted.status !== undefined || scripted.json !== undefined) {
       res.writeHead(scripted.status ?? 200, { 'Content-Type': 'application/json' })
@@ -138,7 +166,7 @@ export async function startMockOpenAI(port = 0): Promise<MockOpenAI> {
 
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://mock').pathname
-    if (req.method === 'POST' && path === '/v1/chat/completions') {
+    if (req.method === 'POST' && (path === '/v1/chat/completions' || path === '/v1/ag-ui')) {
       void chat(req, res)
     } else if (req.method === 'POST' && path === '/v1/audio/speech') {
       void readBody(req).then(() => {
