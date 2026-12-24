@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { createFluid, type Fluid } from '~/utils/fluid/renderer'
+import { live, type ShapeName } from '~/utils/fluid/shapes'
 import type { FluidState } from '~/utils/fluid/state'
 
 const props = defineProps<{
   state: FluidState
-  /** The room kept for the shape, and the conversation the liquid fades behind. */
+  /** A shape to take instead of the state's own. */
+  shape: ShapeName | null
+  /** Loudness, which the volume's columns follow. */
+  level: number
+  /** The room kept for the shape. */
   stage: HTMLElement | null
-  text: HTMLElement | null
 }>()
 
 const emit = defineEmits<{ unsupported: [] }>()
@@ -22,13 +26,17 @@ defineExpose({ cut: (ax: number, ay: number, bx: number, by: number) => fluid?.c
 onMounted(() => {
   if (!canvas.value) return
   fluid = createFluid(canvas.value, () =>
-    props.stage && props.text
-      ? { stage: props.stage.getBoundingClientRect(), text: props.text.getBoundingClientRect() }
-      : null)
+    props.stage ? { stage: props.stage.getBoundingClientRect() } : null)
   if (!fluid) emit('unsupported')
-  else fluid.setState(props.state)
+  else {
+    fluid.setState(props.state)
+    fluid.form(props.shape)
+  }
   if (new URL(window.location.href).searchParams.has('fps')) meter = setInterval(() => { stats.value = fluid?.stats() ?? 'no WebGL' }, 500)
 })
+
+watch(() => props.shape, (shape) => fluid?.form(shape))
+watch(() => props.level, (level) => { live.level = level }, { immediate: true })
 
 watch(() => props.state, (state) => {
   fluid?.splash(state === 'LISTENING' ? 1.1 : 0.6)

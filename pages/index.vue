@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { LoaderCircle, Maximize, Minimize, Pause, Play, Square } from 'lucide-vue-next'
+import { History, Keyboard, LoaderCircle, Maximize, MessagesSquare, Minimize, TriangleAlert, Volume2, VolumeX } from 'lucide-vue-next'
+import type { ShapeName } from '~/utils/fluid/shapes'
 import type { FluidState } from '~/utils/fluid/state'
+import { toolKind } from '~/utils/tool-label'
+import { turnsOf } from '~/utils/turn'
 
 const {
   state,
@@ -17,7 +20,6 @@ const {
   isProcessingWake,
   isWakeListening,
   isCapturing,
-  audioEnergy,
   isSpeaking,
   isPlaying,
   isStreaming,
@@ -34,20 +36,12 @@ const isRecording = ref(false)
 const isFullscreen = ref(false)
 
 function toggleFullscreen(): void {
-  if (!document.fullscreenElement) {
-    document.documentElement.requestFullscreen().catch(() => {})
-    isFullscreen.value = true
-  } else {
-    document.exitFullscreen().catch(() => {})
-    isFullscreen.value = false
-  }
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {})
+  else document.exitFullscreen().catch(() => {})
 }
-
-onMounted(() => {
-  document.addEventListener('fullscreenchange', () => {
-    isFullscreen.value = !!document.fullscreenElement
-  })
-})
+const onFullscreen = () => { isFullscreen.value = !!document.fullscreenElement }
+onMounted(() => document.addEventListener('fullscreenchange', onFullscreen))
+onUnmounted(() => document.removeEventListener('fullscreenchange', onFullscreen))
 
 const canInteract = computed(() => isConnected.value && state.value === 'IDLE')
 
@@ -67,6 +61,109 @@ const activeState = computed<FluidState>(() => {
   if (state.value === 'EXECUTING') return 'THINKING'
   return state.value
 })
+const listening = computed(() => activeState.value === 'LISTENING')
+
+/* ---------- panes: the full-screen places the header and the dock open ---------- */
+
+type Pane = 'history' | 'chats' | 'volume'
+const pane = ref<Pane | null>(null)
+const typing = ref(false)
+
+function show(next: Pane): void {
+  pane.value = pane.value === next ? null : next
+  typing.value = false
+}
+function closeAll(): void {
+  pane.value = null
+  typing.value = false
+}
+
+/* ---------- the exchange in big type ---------- */
+
+/** How long it stays once Butler has finished. */
+const LINGER_MS = 10_000
+const busy = computed(() => activeState.value !== 'IDLE' || isStreaming.value || isSpeaking.value)
+const turns = computed(() => turnsOf(chatLog.value, busy.value))
+const overlay = ref(false)
+const counting = ref(false)
+/** The exchange that was on screen when the latest capture began: it is not what is being heard now. */
+const earlier = ref<string | null>(null)
+let entries = 0
+let leaving: ReturnType<typeof setTimeout> | undefined
+
+const current = computed(() => {
+  const last = turns.value.at(-1) ?? null
+  return listening.value && last?.id === earlier.value ? null : last
+})
+
+function open(): void {
+  clearTimeout(leaving)
+  counting.value = false
+  overlay.value = true
+}
+function dismiss(): void {
+  clearTimeout(leaving)
+  counting.value = false
+  overlay.value = false
+}
+
+watch(busy, (now) => {
+  if (now) {
+    entries = chatLog.value.length
+    open()
+  } else if (chatLog.value.length === entries) {
+    // nothing came of it, such as a press too short to send
+    dismiss()
+  } else if (overlay.value) {
+    counting.value = true
+    leaving = setTimeout(dismiss, LINGER_MS)
+  }
+})
+watch(listening, (now) => {
+  if (!now) return
+  earlier.value = turns.value.at(-1)?.id ?? null
+  closeAll()
+  open()
+})
+onUnmounted(() => clearTimeout(leaving))
+
+/* ---------- notices ---------- */
+
+// a page just opened is not yet "offline"
+const offline = ref(false)
+let settling: ReturnType<typeof setTimeout> | undefined
+watch(isConnected, (connected) => {
+  clearTimeout(settling)
+  if (connected) offline.value = false
+  else settling = setTimeout(() => { offline.value = true; closeAll() }, 1200)
+}, { immediate: true })
+onUnmounted(() => clearTimeout(settling))
+
+const dismissed = ref<string | null>(null)
+watch(error, () => { dismissed.value = null })
+const problem = computed(() => (error.value && error.value !== dismissed.value ? error.value : null))
+const unsupported = ref(false)
+const stageEl = ref<HTMLElement | null>(null)
+
+/* ---------- the shape ---------- */
+
+const TOOL_SHAPE: Record<ReturnType<typeof toolKind>, ShapeName | null> = { light: 'bulb', calendar: 'grid', search: 'globe', timer: 'glass', other: null }
+
+/** What the liquid turns into when a place or a tool asks for its own shape. */
+const shape = computed<ShapeName | null>(() => {
+  if (offline.value) return 'broken'
+  if (problem.value) return 'jack'
+  if (listening.value) return null
+  if (pane.value) return ({ history: 'coil', chats: 'stack', volume: 'bars' } as const)[pane.value]
+  if (typing.value) return 'slab'
+  const running = activeState.value === 'THINKING' ? turns.value.at(-1)?.tools.find((t) => t.status === 'busy') : undefined
+  return running ? TOOL_SHAPE[toolKind(running.name)] : null
+})
+/** Where a pane has its own words, the shape moves up out of their way. */
+const high = computed(() => offline.value || !!problem.value || !!pane.value)
+const dark = computed(() => high.value || overlay.value)
+
+/* ---------- talking and cutting ---------- */
 
 function beginSpeaking(): void {
   if (!isConnected.value) return
@@ -80,14 +177,6 @@ function beginSpeaking(): void {
   pressStartedAt = Date.now()
   isRecording.value = true
   void startTalking()
-}
-
-function onPressStart(e: Event): void {
-  // Avatar + spacebar path: preventDefault so space doesn't page-scroll and touch doesn't
-  // trigger native gestures on the canvas. Chat log calls beginSpeaking directly so native
-  // scroll can proceed.
-  e.preventDefault()
-  beginSpeaking()
 }
 
 function onPressEnd(): void {
@@ -111,7 +200,7 @@ const LATE_DRAG_MS = 1200
 const SWIPE_PX = 10
 const LATE_SWIPE_PX = 40
 /** Where a press belongs to something else. */
-const CONTROLS = 'button, header, form, .log, dialog, input, textarea, a'
+const CONTROLS = 'button, header, .dock, .over.on, .sheet, .notice, input, a'
 const scene = ref<{ cut: (ax: number, ay: number, bx: number, by: number) => void } | null>(null)
 
 interface Touching {
@@ -170,123 +259,110 @@ function onUp(e: PointerEvent): void {
   onPressEnd()
 }
 
-const POINTER = [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onUp]] as const
-onMounted(() => { for (const [type, handler] of POINTER) window.addEventListener(type, handler) })
-onUnmounted(() => { for (const [type, handler] of POINTER) window.removeEventListener(type, handler) })
-
 function handleKeyDown(e: KeyboardEvent): void {
-  if (e.target instanceof Element && e.target.closest('dialog, header')) return
-  if (e.code === 'Escape' && isSpeaking.value) {
-    stopSpeaking()
+  if (e.code === 'Escape') {
+    if (isSpeaking.value) stopSpeaking()
+    else if (pane.value || typing.value) closeAll()
+    else dismiss()
     return
   }
-  if (
-    document.activeElement?.tagName === 'INPUT' ||
-    document.activeElement?.tagName === 'TEXTAREA'
-  ) return
-  if (e.code === 'Space' && !e.repeat) onPressStart(e)
+  if (e.target instanceof Element && e.target.closest('input, header, .sheet')) return
+  if (e.code === 'Space' && !e.repeat) {
+    e.preventDefault()
+    beginSpeaking()
+  }
 }
 
 function handleKeyUp(e: KeyboardEvent): void {
   if (e.code === 'Space') onPressEnd()
 }
 
+const POINTER = [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onUp]] as const
 onMounted(() => {
+  for (const [type, handler] of POINTER) window.addEventListener(type, handler)
   window.addEventListener('keydown', handleKeyDown)
   window.addEventListener('keyup', handleKeyUp)
 })
-
 onUnmounted(() => {
+  for (const [type, handler] of POINTER) window.removeEventListener(type, handler)
   window.removeEventListener('keydown', handleKeyDown)
   window.removeEventListener('keyup', handleKeyUp)
 })
 
+function send(text: string): void {
+  if (sendCommand(text)) typing.value = false
+}
+
+function openChat(id: string): void {
+  void openConversation(id)
+  pane.value = 'history'
+}
+
+function startChat(): void {
+  newConversation()
+  dismiss()
+  closeAll()
+}
+
 /** Said to screen readers only: on screen the shape itself tells the state. */
 const LABELS: Record<FluidState, string> = { IDLE: 'Ready', LISTENING: 'Listening', THINKING: 'Thinking', SPEAKING: 'Speaking' }
-/** The colour of the button, to match the ink the liquid takes. */
-const COLOURS: Record<FluidState, string> = { IDLE: '#121113', LISTENING: '#1b2f52', THINKING: '#4f381c', SPEAKING: '#5c1f22' }
 const label = computed(() => {
   if (!isConnected.value) return 'Offline'
   if (activeState.value === 'SPEAKING' && isPaused.value) return 'Paused'
   return LABELS[activeState.value]
 })
-
-/** What the main button does when nothing is typed. */
-const buttonMode = computed(() => {
-  if (activeState.value === 'LISTENING') return 'listening'
-  if (isSpeaking.value || isStreaming.value) return 'stop'
-  return canInteract.value ? 'talk' : 'wait'
-})
-
-const stageEl = ref<HTMLElement | null>(null)
-const logEl = ref<{ $el: HTMLElement } | null>(null)
-const textEl = computed(() => logEl.value?.$el ?? null)
-const unsupported = ref(false)
 </script>
 
 <template>
   <ClientOnly>
-    <FluidScene ref="scene" :state="activeState" :stage="stageEl" :text="textEl" @unsupported="unsupported = true" />
+    <FluidScene ref="scene" :state="activeState" :shape="shape" :level="volume" :stage="stageEl" @unsupported="unsupported = true" />
   </ClientOnly>
 
-  <div class="app" :class="{ offline: !isConnected }" :style="{ '--state': COLOURS[activeState] }">
-    <header>
-      <div class="brand">Butler</div>
-      <div class="actions">
-        <ConversationList
-          :active-id="conversationId"
-          :disabled="!canInteract"
-          @open="openConversation"
-          @new="newConversation"
-          @deleted="forgetConversation"
-        />
-        <ClientOnly>
-          <VolumeControl :volume="volume" @update:volume="setVolume" />
-        </ClientOnly>
-        <button type="button" :aria-label="isFullscreen ? 'Leave full screen' : 'Full screen'" @click="toggleFullscreen">
-          <component :is="isFullscreen ? Minimize : Maximize" class="lucide" aria-hidden="true" />
-        </button>
-      </div>
-    </header>
+  <div ref="stageEl" class="stage" :class="{ high }" @contextmenu.prevent />
+  <p class="sr-only" aria-live="polite">{{ label }}</p>
+  <p v-if="unsupported" class="unsupported">This browser cannot draw the fluid</p>
 
-    <div
-      ref="stageEl" class="stage"
-     
-      @contextmenu.prevent
-    >
-      <div class="state" aria-live="polite">
-        <span class="sr-only">{{ label }}</span>
-        <template v-if="!isConnected">
-          <LoaderCircle class="lucide spin" aria-hidden="true" />
-          <span aria-hidden="true">Reconnecting</span>
-        </template>
-        <span v-else-if="unsupported">This browser cannot draw the fluid</span>
-        <span v-if="isSpeaking" class="speech" @pointerdown.stop @pointerup.stop>
-          <button v-if="isPlaying" type="button" :aria-label="isPaused ? 'Resume speech' : 'Pause speech'" @click="isPaused ? resumeSpeaking() : pauseSpeaking()">
-            <component :is="isPaused ? Play : Pause" class="lucide" aria-hidden="true" />
-          </button>
-          <button type="button" aria-label="Stop speaking (Escape)" @click="stopSpeaking()">
-            <Square class="lucide" fill="currentColor" aria-hidden="true" />
-          </button>
-        </span>
-      </div>
-    </div>
+  <header :class="{ light: dark }">
+    <b>Butler</b>
+    <button type="button" class="icon" aria-label="This conversation" :aria-pressed="pane === 'history'" @click="show('history')"><History aria-hidden="true" /></button>
+    <button type="button" class="icon" aria-label="All chats" :aria-pressed="pane === 'chats'" @click="show('chats')"><MessagesSquare aria-hidden="true" /></button>
+    <button type="button" class="icon" aria-label="Volume" :aria-pressed="pane === 'volume'" @click="show('volume')">
+      <component :is="volume === 0 ? VolumeX : Volume2" aria-hidden="true" />
+    </button>
+    <button type="button" class="icon" :aria-label="isFullscreen ? 'Leave full screen' : 'Full screen'" @click="toggleFullscreen">
+      <component :is="isFullscreen ? Minimize : Maximize" aria-hidden="true" />
+    </button>
+  </header>
 
-    <div v-if="error" role="alert" class="alert">{{ error }}</div>
+  <!-- ClientOnly: built from the URL and the WebSocket, so SSR would mismatch. -->
+  <ClientOnly>
+    <SpokenOverlay
+      :visible="overlay && !pane && !offline && !problem" :turn="current" :listening="listening"
+      :speaking="isSpeaking || isStreaming" :speech="speechProgress" :counting="counting" @dismiss="dismiss"
+    />
+    <HistoryPane v-if="pane === 'history'" :turns="turns" />
+    <ChatsPane
+      v-if="pane === 'chats'" :active-id="conversationId" :disabled="!canInteract"
+      @open="openChat" @new="startChat" @deleted="forgetConversation"
+    />
+    <VolumePane v-if="pane === 'volume'" :volume="volume" @update:volume="setVolume" />
+  </ClientOnly>
 
-    <!-- ClientOnly: built from the URL and the WebSocket, so SSR would mismatch. -->
-    <ClientOnly>
-      <ChatLog
-        ref="logEl"
-        :log="chatLog"
-        :speech="speechProgress"
-        :can-send="canInteract"
-        :mode="buttonMode"
-        @press-start="beginSpeaking"
-        @press-end="onPressEnd"
-        @stop="stopSpeaking()"
-        @send="sendCommand"
-      />
-    </ClientOnly>
-  </div>
+  <section v-if="offline" class="notice" role="status">
+    <LoaderCircle class="spin" aria-hidden="true" />
+    <h2 class="big">Reconnecting</h2>
+    <p>Butler lost the connection and is trying again.</p>
+  </section>
+  <section v-else-if="problem" class="notice error" role="alert" @click="dismissed = problem">
+    <TriangleAlert aria-hidden="true" />
+    <h2 class="big">{{ problem }}</h2>
+    <button type="button" class="pill" @click="typing = true"><Keyboard aria-hidden="true" />Type instead</button>
+  </section>
+
+  <ActionDock
+    :class="{ light: dark }" :typing="typing" :pane="!!pane" :listening="listening" :speaking="isSpeaking" :playing="isPlaying"
+    :paused="isPaused" :working="isStreaming || activeState === 'THINKING'" :can-send="canInteract" :online="isConnected"
+    @press-start="closeAll(); beginSpeaking()" @press-end="onPressEnd" @send="send" @type="typing = true; dismiss()"
+    @close="closeAll" @pause="isPaused ? resumeSpeaking() : pauseSpeaking()" @stop="stopSpeaking()"
+  />
 </template>

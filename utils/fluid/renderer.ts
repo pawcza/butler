@@ -1,7 +1,7 @@
 /* Draws the liquid behind the page and keeps it moving. */
 import {
   FloatType, HalfFloatType, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter, Mesh, OrthographicCamera,
-  PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, Vector4, WebGLRenderTarget, WebGLRenderer,
+  PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderTarget, WebGLRenderer,
   type IUniform,
 } from 'three'
 import { COUNT, Liquid, type Tube } from './liquid'
@@ -22,12 +22,12 @@ export const LOOK: Record<FluidState, { shape: ShapeName; ink: Vec3; tint: Vec3 
 export interface FluidLayout {
   /** The room kept for the shape, in CSS pixels from the top left. */
   stage: DOMRect
-  /** The conversation: the liquid fades behind it. */
-  text: DOMRect
 }
 
 export interface Fluid {
   setState: (state: FluidState) => void
+  /** Takes this shape in place of the state's own; null gives it back. */
+  form: (shape: ShapeName | null) => void
   splash: (force: number) => void
   /** Cuts from one point of the window to another, in CSS pixels. */
   cut: (ax: number, ay: number, bx: number, by: number) => void
@@ -36,8 +36,6 @@ export interface Fluid {
   dispose: () => void
 }
 
-/** Strip under the shape that the state line takes. */
-const STATE_LINE = 44
 /** How far apart the surface is read for lighting, and how far it is smoothed, in CSS pixels. */
 const SLOPE = 4
 const REACH = 1.8
@@ -101,7 +99,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const compose = pass(COMPOSE, {
     map: { value: null as unknown }, shade_: { value: null as unknown }, texel: { value: new Vector2() }, res: { value: new Vector2() },
     centre: { value: new Vector2() }, perTexel: { value: 1 }, unit: { value: 1 }, slope: { value: SLOPE },
-    ink: { value: new Vector3(...LOOK.IDLE.ink) }, tint: { value: new Vector3(...LOOK.IDLE.tint) }, text: { value: new Vector4() },
+    ink: { value: new Vector3(...LOOK.IDLE.ink) }, tint: { value: new Vector3(...LOOK.IDLE.tint) },
   })
 
   const fine = has('EXT_color_buffer_float') && has('OES_texture_float_linear')
@@ -112,6 +110,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const shadowSpare = new WebGLRenderTarget(2, 2, { depthBuffer: false })
 
   let state: FluidState = 'IDLE'
+  let asked: ShapeName | null = null
   let energy = 0
   let time = 0
   let last = performance.now()
@@ -136,7 +135,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     const towards = (value: number, goal: number, rate: number) => value + (goal - value) * (1 - Math.exp(-rate * dt))
 
     const W = window.innerWidth, H = window.innerHeight
-    const room = box.stage.height - STATE_LINE
+    const room = box.stage.height
     const unit = Math.max(30, Math.min(box.stage.width / 2.3, room / 2.25))
     view.width = W
     view.height = H
@@ -214,7 +213,6 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     compose.u.centre.value.set(view.cx / W, view.cy / H)
     compose.u.unit.value = unit
     compose.u.perTexel.value = (W / unit) / near.width
-    compose.u.text.value.set(box.text.left, H - box.text.bottom, box.text.right, H - box.text.top)
     run(compose, null)
   }
   request = requestAnimationFrame(frame)
@@ -225,7 +223,11 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     setState(next) {
       if (next === state) return
       state = next
-      pieces.reform(LOOK[next].shape)
+      pieces.reform(asked ?? LOOK[state].shape)
+    },
+    form(shape) {
+      asked = shape
+      pieces.reform(asked ?? LOOK[state].shape)
     },
     splash: (force) => liquid.splash(force),
     cut: (ax, ay, bx, by) => liquid.cut(...toShape(ax, ay), ...toShape(bx, by)),

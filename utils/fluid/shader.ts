@@ -66,7 +66,7 @@ void main(){
 
 export const COMPOSE = `
 uniform sampler2D map, shade_; uniform vec2 texel, res, centre; uniform float perTexel, unit, slope;
-uniform vec3 ink, tint; uniform vec4 text;
+uniform vec3 ink, tint;
 varying vec2 uvv;
 /* what the black liquid mirrors: a white softbox and strip, a warm lamp, a cool lamp, the paper below */
 vec3 studio(vec3 r){
@@ -126,9 +126,5 @@ void main(){
     vec3 n=normalize(vec3(slant(vec2(slope,0),d)/(slope*perTexel),slant(vec2(0,slope),d)/(slope*perTexel),1.));
     col=mix(col,lit(n),cover);
   }
-  /* behind the words the liquid and its shadows fade into the paper */
-  vec2 f=uvv*res;
-  vec2 out_=max(max(text.xy-f,f-text.zw),0.);
-  col=mix(col,sheet,.82*(1.-smoothstep(0.,40.,length(out_))));
   gl_FragColor=vec4(col,1.);
 }`
