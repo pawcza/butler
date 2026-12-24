@@ -1,6 +1,7 @@
 /* Draws the liquid behind the page and keeps it moving. */
 import { Pieces } from './pieces'
-import { FLUID, VERT } from './shader'
+import { MIN_FRAME_MS, createPace } from './pace'
+import { FLUID, PAPER, VERT } from './shader'
 import { PIECES, distance, type ShapeName, type Vec3 } from './shapes'
 import { MAX_DROPS, Swarm, type FluidState, type Stage } from './swarm'
 import { TILE, fillTiles } from './tiles'
@@ -28,6 +29,8 @@ export interface FluidLayout {
 export interface Fluid {
   setState: (state: FluidState) => void
   splash: (force: number) => void
+  /** For judging speed on a device: frames a second and the size of the picture. */
+  stats: () => string
   dispose: () => void
 }
 
@@ -50,8 +53,10 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const drops = new Float32Array((MAX_DROPS + 1) * 4)
 
   let program: WebGLProgram
+  let paper: WebGLProgram
   try {
     program = link(gl, VERT, FLUID)
+    paper = link(gl, VERT, PAPER)
   } catch (err) {
     console.error(err)
     return null
@@ -61,7 +66,31 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     res: uniform('u_res'), center: uniform('u_center'), unit: uniform('u_unit'), time: uniform('u_time'),
     energy: uniform('u_energy'), ink: uniform('u_ink'), goo: uniform('u_goo'), stick: uniform('u_stick'),
     a: uniform('u_a'), b: uniform('u_b'), c: uniform('u_c'), drop: uniform('u_drop'), tint: uniform('u_tint'), text: uniform('u_text'),
-    tiles: uniform('u_tiles'), tile: uniform('u_tile'),
+    tiles: uniform('u_tiles'), tile: uniform('u_tile'), paper: uniform('u_paper'),
+  }
+
+  const paperRes = gl.getUniformLocation(paper, 'u_res')
+  const sheet = gl.createTexture()
+  const frameBuffer = gl.createFramebuffer()
+  let drawnWidth = 0
+  let drawnHeight = 0
+  /** Draws the paper for this size of canvas into its texture, on unit 1. */
+  function drawPaper(w: number, h: number): void {
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, sheet)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuffer)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet, 0)
+    gl.useProgram(paper)
+    gl.uniform2f(paperRes, w, h)
+    gl.viewport(0, 0, w, h)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.activeTexture(gl.TEXTURE0)
+    drawnWidth = w
+    drawnHeight = h
   }
 
   gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
@@ -81,15 +110,13 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   let held = 0
   let time = 0
   let last = performance.now()
-  // lower the resolution if the machine cannot keep up
-  let quality = 1
-  let slow = 0
+  const pace = createPace()
   let request = 0
 
   function frame(now: number): void {
     request = requestAnimationFrame(frame)
-    // no more than 60 a second: a faster screen would double the work for nothing anyone would see
-    if (now - last < 1000 / 70) return
+    // a very fast screen would double the work for nothing anyone would see
+    if (now - last < MIN_FRAME_MS) return
     const box = layout()
     if (!box) return
     const raw = (now - last) / 1000
@@ -103,14 +130,13 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     ink = ink.map((v, i) => towards(v, LOOK[state].ink[i]!, 3.5)) as Vec3
     tint = tint.map((v, i) => towards(v, LOOK[state].tint[i]!, 4)) as Vec3
 
-    if (raw > 0.028 && raw < 0.5) slow++
-    else slow = Math.max(0, slow - 2)
-    if (slow > 40 && quality > 0.8) { quality -= 0.1; slow = 0 }
+    pace.frame(raw * 1000)
     // phone screens are dense enough to take a softer picture
-    const dpr = Math.min(window.devicePixelRatio, mobile.matches ? 1.25 : 1.75) * quality
+    const dpr = Math.min(window.devicePixelRatio, mobile.matches ? 1.25 : 1.75) * pace.scale
     const W = window.innerWidth, H = window.innerHeight
     const w = Math.round(W * dpr), h = Math.round(H * dpr)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+    if (drawnWidth !== w || drawnHeight !== h) drawPaper(w, h)
 
     const room = box.stage.height - STATE_LINE
     const unit = Math.max(30, Math.min(box.stage.width / 2.8, room / 2.75))
@@ -159,6 +185,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
 
     gl.useProgram(program)
     gl.uniform1i(u.tiles, 0)
+    gl.uniform1i(u.paper, 1)
     gl.uniform1f(u.tile, tile)
     gl.viewport(0, 0, w, h)
     gl.uniform2f(u.res, w, h)
@@ -186,9 +213,11 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
       pieces.reform(LOOK[next].shape)
     },
     splash: (force) => swarm.splash(force),
+    stats: () => `${pace.fps} fps · ${canvas.width}×${canvas.height} · scale ${pace.scale.toFixed(2)}`,
     dispose() {
       cancelAnimationFrame(request)
       gl.deleteProgram(program)
+      gl.deleteProgram(paper)
     },
   }
 }

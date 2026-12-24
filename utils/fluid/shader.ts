@@ -3,6 +3,22 @@
 export const VERT = `#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`
 
+/* The paper never changes: it is drawn once for a screen size and looked up from then on. */
+export const PAPER = `#version 300 es
+precision highp float;
+uniform vec2 u_res; out vec4 o;
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
+void main(){
+  vec2 f=gl_FragCoord.xy;
+  vec3 c=vec3(.925,.910,.874);
+  float fibre=noise(f*vec2(.09,.5))*.5+noise(f*vec2(.45,.07))*.5;
+  c+=(fibre-.5)*.028+(noise(f*.9)-.5)*.03+(noise(f*.008)-.5)*.035;
+  c*=1.-.09*pow(length(f/u_res-.5)*1.3,2.2);
+  o=vec4(c+(hash(f)-.5)/255.,1);
+}`
+
 export const FLUID = `#version 300 es
 precision highp float;
 precision highp int;
@@ -10,13 +26,11 @@ uniform vec2 u_res,u_center; uniform float u_unit,u_time,u_energy,u_goo; uniform
 uniform vec4 u_a[24]; uniform vec3 u_b[24], u_c[24]; /* ends of each piece, thickness in u_a.w, and its bend */
 uniform vec4 u_drop[91]; uniform float u_stick; /* 90 droplets and the core */ uniform vec4 u_text; uniform vec3 u_tint;
 uniform highp usampler2D u_tiles; uniform float u_tile; /* what each patch of the screen can see */
+uniform sampler2D u_paper;
 out vec4 o;
 uint pieces=0u; int near[16]; int count=0;            /* which of them this pixel's ray can touch */
 
 float smin(float a,float b,float k){float h=clamp(.5+.5*(b-a)/k,0.,1.);return mix(b,a,h)-k*h*(1.-h);}
-float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 /* slow broad waves, so the liquid stays alive when it is smooth */
 float swell(vec3 q){return .012*sin(q.x*5.+u_time*1.3)*sin(q.y*5.-u_time*1.1)*sin(q.z*5.+u_time*.9+1.6);}
 
@@ -57,17 +71,13 @@ vec3 studio(vec3 r){
   c+=smoothstep(.15,-.85,r.y)*vec3(.36,.34,.30);
   return c;
 }
-vec3 paper(vec2 f){
-  vec3 c=vec3(.925,.910,.874);
-  float fibre=noise(f*vec2(.09,.5))*.5+noise(f*vec2(.45,.07))*.5;
-  c+=(fibre-.5)*.028+(noise(f*.9)-.5)*.03+(noise(f*.008)-.5)*.035;
-  c*=1.-.09*pow(length(f/u_res-.5)*1.3,2.2);
-  return c;
-}
 void main(){
   vec2 f=gl_FragCoord.xy;
+  vec3 col=texelFetch(u_paper,ivec2(f),0).rgb;
+  uvec4 seen=texelFetch(u_tiles,ivec2(f/u_tile),0);
+  /* most of the page is bare paper: done at once */
+  if(seen==uvec4(0u)){o=vec4(col,1);return;}
   vec2 s=(f-u_center)/u_unit;
-  vec3 col=paper(f);
   vec2 e=max(u_text.xy-f,f-u_text.zw);
   float away=smoothstep(-10.,80.,length(max(e,0.)))*smoothstep(u_res.y*.1,u_res.y*.18,f.y);
   /* perspective around the shape, easing to straight-on further out so far droplets are not stretched */
@@ -75,7 +85,6 @@ void main(){
   vec3 ro=vec3(s*(1.-persp),5.), rd=normalize(vec3(s,0.)-ro);
   /* anything close enough to bend the surface has to be included, or the liquid comes out sliced */
   float blend=u_stick/u_unit;
-  uvec4 seen=texelFetch(u_tiles,ivec2(f/u_tile),0);
   for(int w=0;w<3;w++){
     uint bits=seen[w];
     for(int i=w*32;bits!=0u&&count<16;i++,bits>>=1){
@@ -112,6 +121,5 @@ void main(){
       col=mix(col,ink,cover*mix(.12,1.,away));
     }
   }
-  col+=(hash(f)-.5)/255.;
   o=vec4(col,1);
 }`
