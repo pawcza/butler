@@ -1,10 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { Pieces } from '../utils/fluid/pieces'
 import { PIECES, distance, place, type ShapeName } from '../utils/fluid/shapes'
-import { MAX_DROPS, Swarm, type FluidState, type Stage } from '../utils/fluid/swarm'
+import { BLADE, COUNT, Liquid, type Tube } from '../utils/fluid/liquid'
 
-const SHAPES: ShapeName[] = ['ring', 'tetra', 'cube', 'gyro']
-const stage: Stage = { width: 1200, height: 800, cx: 600, cy: 600, unit: 120 }
+const SHAPES: ShapeName[] = ['ring', 'tetra', 'cube', 'gyro', 'knot']
 
 describe('shapes', () => {
   it.each(SHAPES)('%s is made of the same number of pieces, all finite', (name) => {
@@ -34,26 +33,45 @@ describe('pieces', () => {
   })
 })
 
-describe('swarm', () => {
-  it('stays on or near the page through every state', () => {
-    const swarm = new Swarm(false)
-    let time = 0
-    for (const state of ['IDLE', 'LISTENING', 'THINKING', 'SPEAKING', 'IDLE'] as FluidState[]) {
-      for (let i = 0; i < 600; i++) swarm.drive(1 / 60, time += 1 / 60, state, stage)
-      for (const d of swarm.drops) {
-        expect(Number.isFinite(d.x + d.y)).toBe(true)
-        expect(Math.abs(d.x - stage.cx)).toBeLessThan(2400)
-      }
+describe('liquid', () => {
+  // every particle belongs to one of these: a flat ring of 24 pieces
+  const tubes: Tube[] = Array.from({ length: PIECES }, (_, i) => {
+    const on = (t: number): [number, number, number] => [Math.cos(t * Math.PI * 2), Math.sin(t * Math.PI * 2), 0]
+    return { p: on(i / PIECES), q: on((i + 1) / PIECES), mid: on((i + 0.5) / PIECES), r: 0.15 }
+  })
+  const run = (liquid: Liquid, seconds: number) => { for (let t = 0; t < seconds; t += 1 / 60) liquid.step(1 / 60, tubes) }
+  const settled = () => {
+    let n = 7
+    const liquid = new Liquid(() => (n = (n * 16807) % 2147483647) / 2147483647)
+    run(liquid, 4)
+    return liquid
+  }
+  const gone = (liquid: Liquid) => Array.from({ length: COUNT }, (_, i) => i).filter((i) => liquid.balls[i * 4 + 3] === 0)
+
+  it('settles on the shape', () => {
+    const liquid = settled()
+    for (let i = 0; i < COUNT; i++) expect(Math.abs(Math.hypot(liquid.balls[i * 4]!, liquid.balls[i * 4 + 1]!) - 1)).toBeLessThan(0.12)
+  })
+
+  it('loses only what the blade passes over', () => {
+    const liquid = settled()
+    liquid.cut(0.6, 0, 1.4, 0)
+    const lost = gone(liquid)
+    expect(lost.length).toBeGreaterThan(0)
+    for (const i of lost) {
+      expect(liquid.balls[i * 4]!).toBeGreaterThan(0)
+      expect(Math.abs(liquid.balls[i * 4 + 1]!)).toBeLessThanOrEqual(BLADE + 1e-6)
     }
   })
 
-  it('writes a droplet for each and leaves the core slot free', () => {
-    const swarm = new Swarm(true)
-    const out = new Float32Array((MAX_DROPS + 1) * 4)
-    swarm.drive(1 / 60, 0, 'IDLE', stage)
-    swarm.write(out, stage)
-    expect(swarm.drops.length).toBeLessThan(MAX_DROPS)
-    expect(out[3]).toBeGreaterThan(0)
-    expect(out[MAX_DROPS * 4 + 3]).toBe(0)
+  it('grows back where it was', () => {
+    const liquid = settled()
+    liquid.cut(-1.4, 0, 1.4, 0)
+    const lost = gone(liquid)
+    run(liquid, 0.3)
+    expect(liquid.whole(lost[0]!)).toBe(0)
+    run(liquid, 3)
+    expect(gone(liquid)).toHaveLength(0)
+    for (const i of lost) expect(liquid.whole(i)).toBe(1)
   })
 })

@@ -1,7 +1,7 @@
 /* Every shape is the same 24 pieces of liquid tube, so any shape can flow into any other. */
 
 export type Vec3 = [number, number, number]
-export type ShapeName = 'ring' | 'tetra' | 'cube' | 'gyro'
+export type ShapeName = 'ring' | 'tetra' | 'cube' | 'gyro' | 'knot'
 /** A piece at rest: its two ends, the point its middle passes through, and its thickness. */
 export type Placed = [Vec3, Vec3, Vec3, number]
 /** Two ends and the midpoint. */
@@ -37,7 +37,7 @@ const SEGMENTS = { ring, tetra, cube }
 export function place(name: ShapeName, i: number, flip: boolean, t: number): Placed {
   const spin = name === 'cube'
   const yaw = spin ? t * 0.55 : name === 'tetra' ? t * 0.45 : Math.sin(t * 0.33) * 0.5
-  const pitch = spin ? 0.55 : (name === 'ring' ? 0.6 : name === 'tetra' ? 0.22 : 0.18) + Math.sin(t * 0.27) * 0.1
+  const pitch = spin ? 0.55 : (name === 'ring' ? 0.6 : name === 'knot' ? 0.35 : name === 'tetra' ? 0.22 : 0.18) + Math.sin(t * 0.27) * 0.1
   const c = Math.cos(yaw), s = Math.sin(yaw), C = Math.cos(pitch), S = -Math.sin(pitch), k = spin ? 1.1 : 1
   const turn = ([x, y, z]: Vec3): Vec3 => {
     const x1 = (x * c + z * s) * k, z1 = (z * c - x * s) * k, y1 = y * k
@@ -56,6 +56,16 @@ export function place(name: ShapeName, i: number, flip: boolean, t: number): Pla
       return turn([x * Math.cos(spinY) + z1 * Math.sin(spinY), y1, z1 * Math.cos(spinY) - x * Math.sin(spinY)])
     }
     return [point(flip ? 1 : 0), point(flip ? 0 : 1), point(0.5), 0.066]
+  }
+
+  if (name === 'knot') {
+    // a torus knot, once round and three times through, swaying towards you
+    const point = (f: number): Vec3 => {
+      const u = f * Math.PI * 2, wide = 0.31 * (2 + Math.cos(3 * u))
+      return turn([wide * Math.cos(u), wide * Math.sin(u), 0.31 * Math.sin(3 * u)])
+    }
+    const from = i / PIECES, to = (i + 1) / PIECES
+    return [point(flip ? to : from), point(flip ? from : to), point((i + 0.5) / PIECES), 0.15]
   }
 
   const [a, b, mid] = SEGMENTS[name][i]!

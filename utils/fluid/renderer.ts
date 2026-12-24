@@ -1,22 +1,22 @@
 /* Draws the liquid behind the page and keeps it moving. */
+import {
+  FloatType, HalfFloatType, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter, Mesh, OrthographicCamera,
+  PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, Vector4, WebGLRenderTarget, WebGLRenderer,
+  type IUniform,
+} from 'three'
+import { COUNT, Liquid, type Tube } from './liquid'
 import { Pieces } from './pieces'
-import { MIN_FRAME_MS, createPace } from './pace'
-import { FLUID, PAPER, VERT } from './shader'
-import { PIECES, distance, type ShapeName, type Vec3 } from './shapes'
-import { MAX_DROPS, Swarm, type FluidState, type Stage } from './swarm'
-import { TILE, fillTiles } from './tiles'
+import { COMPOSE, DROP_FRAG, DROP_VERT, MELT, PASS_VERT, SHRINK, SOFTEN } from './shader'
+import { PIECES, type ShapeName, type Vec3 } from './shapes'
+import type { FluidState } from './state'
 import { MOBILE_QUERY } from '../consts'
 
 /** Each state has a shape and an ink. */
 export const LOOK: Record<FluidState, { shape: ShapeName; ink: Vec3; tint: Vec3 }> = {
-  IDLE: { shape: 'ring', ink: rgb('#040405'), tint: rgb('#dfe6ee') },
-  LISTENING: { shape: 'tetra', ink: rgb('#08152b'), tint: rgb('#d3deee') },
-  THINKING: { shape: 'cube', ink: rgb('#22160a'), tint: rgb('#eee5d3') },
-  SPEAKING: { shape: 'gyro', ink: rgb('#260a0c'), tint: rgb('#eeddd8') },
-}
-
-function rgb(hex: string): Vec3 {
-  return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255) as Vec3
+  IDLE: { shape: 'knot', ink: [0.016, 0.016, 0.02], tint: [1, 1, 1] },
+  LISTENING: { shape: 'tetra', ink: [0.02, 0.05, 0.12], tint: [0.8, 0.95, 1.35] },
+  THINKING: { shape: 'cube', ink: [0.09, 0.055, 0.022], tint: [1.3, 1.1, 0.75] },
+  SPEAKING: { shape: 'gyro', ink: [0.1, 0.022, 0.026], tint: [1.35, 0.85, 0.8] },
 }
 
 export interface FluidLayout {
@@ -29,182 +29,197 @@ export interface FluidLayout {
 export interface Fluid {
   setState: (state: FluidState) => void
   splash: (force: number) => void
-  /** For judging speed on a device: frames a second and the size of the picture. */
+  /** Cuts from one point of the window to another, in CSS pixels. */
+  cut: (ax: number, ay: number, bx: number, by: number) => void
+  /** Frames delivered over the last two seconds and the longest wait among them. */
   stats: () => string
   dispose: () => void
 }
 
 /** Strip under the shape that the state line takes. */
 const STATE_LINE = 44
+/** How far apart the surface is read for lighting, and how far it is smoothed, in CSS pixels. */
+const SLOPE = 4
+const REACH = 1.8
 
 /** Returns null when the browser cannot draw it. */
 export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout | null): Fluid | null {
-  const context = canvas.getContext('webgl2', { antialias: false, alpha: false })
-  if (!context) return null
-  const gl: WebGL2RenderingContext = context
-
-  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const pieces = new Pieces(calm)
-  const mobile = matchMedia(MOBILE_QUERY)
-  const swarm = new Swarm(mobile.matches, calm)
-  const a = new Float32Array(PIECES * 4)
-  const b = new Float32Array(PIECES * 3)
-  const c = new Float32Array(PIECES * 3)
-  const drops = new Float32Array((MAX_DROPS + 1) * 4)
-
-  let program: WebGLProgram
-  let paper: WebGLProgram
+  let renderer: WebGLRenderer
   try {
-    program = link(gl, VERT, FLUID)
-    paper = link(gl, VERT, PAPER)
+    renderer = new WebGLRenderer({ canvas, antialias: false, alpha: false })
   } catch (err) {
     console.error(err)
     return null
   }
-  const uniform = (name: string) => gl.getUniformLocation(program, name)
-  const u = {
-    res: uniform('u_res'), center: uniform('u_center'), unit: uniform('u_unit'), time: uniform('u_time'),
-    energy: uniform('u_energy'), ink: uniform('u_ink'), goo: uniform('u_goo'), stick: uniform('u_stick'),
-    a: uniform('u_a'), b: uniform('u_b'), c: uniform('u_c'), drop: uniform('u_drop'), tint: uniform('u_tint'), text: uniform('u_text'),
-    tiles: uniform('u_tiles'), tile: uniform('u_tile'), paper: uniform('u_paper'),
+  const has = (name: string) => renderer.extensions.has(name)
+  if (!has('EXT_color_buffer_float') && !has('EXT_color_buffer_half_float')) {
+    renderer.dispose()
+    return null
   }
+  renderer.setPixelRatio(1)
 
-  const paperRes = gl.getUniformLocation(paper, 'u_res')
-  const sheet = gl.createTexture()
-  const frameBuffer = gl.createFramebuffer()
-  let drawnWidth = 0
-  let drawnHeight = 0
-  /** Draws the paper for this size of canvas into its texture, on unit 1. */
-  function drawPaper(w: number, h: number): void {
-    gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, sheet)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, frameBuffer)
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sheet, 0)
-    gl.useProgram(paper)
-    gl.uniform2f(paperRes, w, h)
-    gl.viewport(0, 0, w, h)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.activeTexture(gl.TEXTURE0)
-    drawnWidth = w
-    drawnHeight = h
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const mobile = matchMedia(MOBILE_QUERY)
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+  camera.position.z = 5
+
+  const liquid = new Liquid()
+  const pieces = new Pieces(calm)
+  pieces.reform(LOOK.IDLE.shape)
+
+  const quad = new PlaneGeometry(2, 2)
+  const geometry = new InstancedBufferGeometry()
+  geometry.index = quad.index
+  geometry.setAttribute('position', quad.getAttribute('position'))
+  const balls = new InstancedBufferAttribute(liquid.balls, 4)
+  const axes = new InstancedBufferAttribute(liquid.axes, 3)
+  geometry.setAttribute('ball', balls)
+  geometry.setAttribute('axis', axes)
+  geometry.instanceCount = COUNT
+  const dropMaterial = new ShaderMaterial({ vertexShader: DROP_VERT, fragmentShader: DROP_FRAG })
+  const drops = new Mesh(geometry, dropMaterial)
+  drops.frustumCulled = false
+  const world = new Scene()
+  world.add(drops)
+
+  const full = new PlaneGeometry(2, 2)
+  const materials: ShaderMaterial[] = [dropMaterial]
+  function pass<U extends Record<string, IUniform>>(fragmentShader: string, uniforms: U) {
+    const material = new ShaderMaterial({ uniforms, vertexShader: PASS_VERT, fragmentShader, depthTest: false })
+    materials.push(material)
+    const scene = new Scene()
+    scene.add(new Mesh(full, material))
+    return { scene, u: uniforms }
   }
+  const run = (p: { scene: Scene }, target: WebGLRenderTarget | null) => {
+    renderer.setRenderTarget(target)
+    renderer.render(p.scene, camera)
+  }
+  const melt = pass(MELT, { map: { value: null as unknown }, step_: { value: new Vector2() } })
+  const shrink = pass(SHRINK, { map: { value: null as unknown }, texel: { value: new Vector2() } })
+  const soften = pass(SOFTEN, { map: { value: null as unknown }, step_: { value: new Vector2() } })
+  const compose = pass(COMPOSE, {
+    map: { value: null as unknown }, shade_: { value: null as unknown }, texel: { value: new Vector2() }, res: { value: new Vector2() },
+    centre: { value: new Vector2() }, perTexel: { value: 1 }, unit: { value: 1 }, slope: { value: SLOPE },
+    ink: { value: new Vector3(...LOOK.IDLE.ink) }, tint: { value: new Vector3(...LOOK.IDLE.tint) }, text: { value: new Vector4() },
+  })
 
-  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-  let tiles = new Uint32Array(0)
-  let cols = 0
-  let rows = 0
+  const fine = has('EXT_color_buffer_float') && has('OES_texture_float_linear')
+  const options = { type: fine ? FloatType : HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter }
+  const near = new WebGLRenderTarget(2, 2, options)
+  const spare = new WebGLRenderTarget(2, 2, { ...options, depthBuffer: false })
+  const shadow = new WebGLRenderTarget(2, 2, { depthBuffer: false })
+  const shadowSpare = new WebGLRenderTarget(2, 2, { depthBuffer: false })
 
   let state: FluidState = 'IDLE'
-  let ink = [...LOOK.IDLE.ink] as Vec3
-  let tint = [...LOOK.IDLE.tint] as Vec3
   let energy = 0
-  let hear = 0
-  /** The bead that collects in the middle while listening; negative is absent. */
-  let core = -0.1
-  let held = 0
   let time = 0
   let last = performance.now()
-  const pace = createPace()
   let request = 0
+  let sized = ''
+  const gaps: number[] = []
+  const tubes: Tube[] = Array.from({ length: PIECES }, () => ({ p: [0, 0, 0], q: [0, 0, 0], mid: [0, 0, 0], r: 0.15 }))
+  const view = { width: 1, height: 1, cx: 0, cy: 0, unit: 1 }
 
   function frame(now: number): void {
     request = requestAnimationFrame(frame)
-    // a very fast screen would double the work for nothing anyone would see
-    if (now - last < MIN_FRAME_MS) return
+    // a 120 Hz screen draws every other refresh; 90 Hz draws every one
+    if (now - last < 10) return
     const box = layout()
     if (!box) return
-    const raw = (now - last) / 1000
-    const dt = Math.min(Math.max(raw, 0), 0.05)
+    const gap = now - last
     last = now
+    if (gap < 1000) gaps.push(gap)
+    if (gaps.length > 240) gaps.shift()
+    const dt = Math.min(Math.max(gap / 1000, 0), 1 / 30)
     time += dt * (calm ? 0.15 : 1)
     const towards = (value: number, goal: number, rate: number) => value + (goal - value) * (1 - Math.exp(-rate * dt))
 
-    energy = towards(energy, state === 'LISTENING' && !calm ? 0.15 + 0.75 * Math.abs(Math.sin(time * 3.3) * Math.sin(time * 1.4)) : 0, 11)
-    hear = towards(hear, state === 'LISTENING' ? 1 : 0, 3.5)
-    ink = ink.map((v, i) => towards(v, LOOK[state].ink[i]!, 3.5)) as Vec3
-    tint = tint.map((v, i) => towards(v, LOOK[state].tint[i]!, 4)) as Vec3
-
-    pace.frame(raw * 1000)
-    // phone screens are dense enough to take a softer picture
-    const dpr = Math.min(window.devicePixelRatio, mobile.matches ? 1.25 : 1.75) * pace.scale
     const W = window.innerWidth, H = window.innerHeight
-    const w = Math.round(W * dpr), h = Math.round(H * dpr)
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
-    if (drawnWidth !== w || drawnHeight !== h) drawPaper(w, h)
-
     const room = box.stage.height - STATE_LINE
-    const unit = Math.max(30, Math.min(box.stage.width / 2.8, room / 2.75))
-    const stage: Stage = {
-      width: W,
-      height: H,
-      cx: box.stage.left + box.stage.width / 2,
-      cy: H - (box.stage.top + room / 2) + Math.sin(time * 0.7) * unit * 0.04,
-      unit,
+    const unit = Math.max(30, Math.min(box.stage.width / 2.3, room / 2.25))
+    view.width = W
+    view.height = H
+    view.unit = unit
+    view.cx = box.stage.left + box.stage.width / 2
+    view.cy = H - (box.stage.top + room / 2) + Math.sin(time * 0.7) * unit * 0.04
+
+    // phones draw the surface on a coarser grid
+    const screen = Math.min(window.devicePixelRatio, mobile.matches ? 1.5 : 2)
+    const grid = Math.min(window.devicePixelRatio, mobile.matches ? 1 : 1.5)
+    const size = `${W}x${H}x${screen}x${grid}`
+    if (size !== sized) {
+      sized = size
+      renderer.setSize(Math.round(W * screen), Math.round(H * screen), false)
+      near.setSize(Math.round(W * grid), Math.round(H * grid))
+      spare.setSize(near.width, near.height)
+      shadow.setSize(Math.round(W / 8), Math.round(H / 8))
+      shadowSpare.setSize(shadow.width, shadow.height)
+      shrink.u.texel.value.set(4 / near.width, 4 / near.height)
+      compose.u.texel.value.set(1 / near.width, 1 / near.height)
+      compose.u.res.value.set(W, H)
+      compose.u.slope.value = SLOPE * grid
     }
+
+    camera.left = -view.cx / unit
+    camera.right = (W - view.cx) / unit
+    camera.bottom = -view.cy / unit
+    camera.top = (H - view.cy) / unit
+    camera.updateProjectionMatrix()
 
     // small steps keep the springs steady when a frame is late
     for (let n = 0; n < 3; n++) pieces.flow(dt / 3, time)
     pieces.list.forEach((piece, i) => {
-      const [p, q, mid] = piece.p
-      const bend = mid.map((v, j) => v - (p[j]! + q[j]!) / 2) as Vec3
-      // a piece in flight may not bow further than its length allows
-      const size = Math.hypot(...bend), most = 0.2 * distance(p, q) + 0.01, k = size > most ? most / size : 1
-      // listening draws the pyramid in and fattens it
-      const ear = piece.to.name === 'tetra' ? energy * hear : 0
-      const grow = 1 - ear * 0.035
-      const fat = 1 + ear * 0.18 + 0.025 * Math.sin(time * 1.6)
-      a.set([p[0] * grow, p[1] * grow, p[2] * grow, piece.r * fat], i * 4)
-      b.set(q.map((v) => v * grow), i * 3)
-      c.set(bend.map((v) => v * k * grow), i * 3)
+      const tube = tubes[i]!
+      tube.p = piece.p[0]
+      tube.q = piece.p[1]
+      tube.mid = piece.p[2]
+      tube.r = piece.r
     })
+    energy = towards(energy, calm ? 0
+      : state === 'LISTENING' ? Math.abs(Math.sin(time * 3.3) * Math.sin(time * 1.4))
+        : state === 'SPEAKING' ? Math.abs(Math.sin(time * 5.1) * Math.sin(time * 2.2)) * 0.7
+          : 0, 11)
+    liquid.step(dt, tubes, 1 + energy * 0.13)
+    balls.needsUpdate = true
+    axes.needsUpdate = true
 
-    swarm.drive(dt, time, state, stage)
-    swarm.write(drops, stage)
-    held = state === 'LISTENING' ? held + dt : 0
-    core = towards(core, state === 'LISTENING' ? 0.14 + Math.min(held, 4) * 0.035 + energy * 0.07 : -0.1, 6)
-    drops.set([0, 0, 0, core], MAX_DROPS * 4)
+    renderer.setClearColor(0x000000, 0)
+    renderer.setRenderTarget(near)
+    renderer.clear()
+    renderer.render(world, camera)
+    const reach = REACH * grid
+    melt.u.map.value = near.texture
+    melt.u.step_.value.set(reach / near.width, 0)
+    run(melt, spare)
+    melt.u.map.value = spare.texture
+    melt.u.step_.value.set(0, reach / near.height)
+    run(melt, near)
 
-    const goo = 0.0008 + pieces.goo * 0.16
-    const tile = Math.max(1, Math.round(TILE * dpr))
-    if (cols !== Math.ceil(w / tile) || rows !== Math.ceil(h / tile)) {
-      cols = Math.ceil(w / tile)
-      rows = Math.ceil(h / tile)
-      tiles = new Uint32Array(cols * rows * 4)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, cols, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null)
-    }
-    fillTiles(tiles, cols, rows,
-      { cx: stage.cx * dpr, cy: stage.cy * dpr, unit: unit * dpr, tile, blend: 13 / unit, goo },
-      drops, a, b, c)
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, tiles)
+    shrink.u.map.value = near.texture
+    run(shrink, shadow)
+    soften.u.map.value = shadow.texture
+    soften.u.step_.value.set(1.4 / shadow.width, 0)
+    run(soften, shadowSpare)
+    soften.u.map.value = shadowSpare.texture
+    soften.u.step_.value.set(0, 1.4 / shadow.height)
+    run(soften, shadow)
 
-    gl.useProgram(program)
-    gl.uniform1i(u.tiles, 0)
-    gl.uniform1i(u.paper, 1)
-    gl.uniform1f(u.tile, tile)
-    gl.viewport(0, 0, w, h)
-    gl.uniform2f(u.res, w, h)
-    gl.uniform2f(u.center, stage.cx * dpr, stage.cy * dpr)
-    gl.uniform1f(u.unit, unit * dpr)
-    gl.uniform1f(u.time, time)
-    gl.uniform1f(u.energy, energy)
-    gl.uniform3fv(u.ink, ink)
-    gl.uniform3fv(u.tint, tint)
-    gl.uniform1f(u.goo, goo)
-    gl.uniform1f(u.stick, 13 * dpr)
-    gl.uniform4fv(u.a, a)
-    gl.uniform3fv(u.b, b)
-    gl.uniform3fv(u.c, c)
-    gl.uniform4fv(u.drop, drops)
-    gl.uniform4f(u.text, box.text.left * dpr, h - box.text.bottom * dpr, box.text.right * dpr, h - box.text.top * dpr)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    const look = LOOK[state]
+    const ink = compose.u.ink.value, tint = compose.u.tint.value
+    ink.set(towards(ink.x, look.ink[0], 3.5), towards(ink.y, look.ink[1], 3.5), towards(ink.z, look.ink[2], 3.5))
+    tint.set(towards(tint.x, look.tint[0], 4), towards(tint.y, look.tint[1], 4), towards(tint.z, look.tint[2], 4))
+    compose.u.map.value = near.texture
+    compose.u.shade_.value = shadow.texture
+    compose.u.centre.value.set(view.cx / W, view.cy / H)
+    compose.u.unit.value = unit
+    compose.u.perTexel.value = (W / unit) / near.width
+    compose.u.text.value.set(box.text.left, H - box.text.bottom, box.text.right, H - box.text.top)
+    run(compose, null)
   }
   request = requestAnimationFrame(frame)
+
+  const toShape = (x: number, y: number): [number, number] => [(x - view.cx) / view.unit, (view.height - y - view.cy) / view.unit]
 
   return {
     setState(next) {
@@ -212,28 +227,19 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
       state = next
       pieces.reform(LOOK[next].shape)
     },
-    splash: (force) => swarm.splash(force),
-    stats: () => `${pace.fps} fps · ${canvas.width}×${canvas.height} · scale ${pace.scale.toFixed(2)}`,
+    splash: (force) => liquid.splash(force),
+    cut: (ax, ay, bx, by) => liquid.cut(...toShape(ax, ay), ...toShape(bx, by)),
+    stats() {
+      let span = 0, n = 0
+      for (let i = gaps.length - 1; i >= 0 && span < 2000; i--, n++) span += gaps[i]!
+      return n ? `${Math.round(1000 * n / span)} fps · worst ${Math.round(Math.max(...gaps.slice(-n)))} ms` : '…'
+    },
     dispose() {
       cancelAnimationFrame(request)
-      gl.deleteProgram(program)
-      gl.deleteProgram(paper)
+      for (const target of [near, spare, shadow, shadowSpare]) target.dispose()
+      for (const material of materials) material.dispose()
+      for (const shape of [geometry, quad, full]) shape.dispose()
+      renderer.dispose()
     },
   }
-}
-
-function link(gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram {
-  const program = gl.createProgram()
-  if (!program) throw new Error('could not create a WebGL program')
-  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
-    const shader = gl.createShader(type)
-    if (!shader) throw new Error('could not create a shader')
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'shader failed')
-    gl.attachShader(program, shader)
-  }
-  gl.linkProgram(program)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'link failed')
-  return program
 }

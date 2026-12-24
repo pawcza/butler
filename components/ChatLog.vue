@@ -37,7 +37,17 @@ const rows = computed(() => {
     })
 })
 
-/** A reply bubble's HTML. While it is spoken, each word is marked as read or as the one being read. */
+/** An exchange is what was asked and all that answered it. */
+const turns = computed(() => {
+  const list: Array<typeof rows.value> = []
+  for (const row of rows.value) {
+    if (row.item.kind === 'user' || list.length === 0) list.push([])
+    list.at(-1)!.push(row)
+  }
+  return list
+})
+
+/** A reply's HTML. While it is spoken, each word is marked as read or as the one being read. */
 function messageHtml(item: LogItem): string {
   const progress = props.speech
   const spokenTo = progress?.spoken[item.id]
@@ -97,7 +107,7 @@ const autoStickBottom = ref(true)
 function onScroll(): void {
   const el = scrollEl.value
   if (!el) return
-  autoStickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 180
+  autoStickBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40
 }
 
 // Appends do a smooth scroll for the reveal; mid-stream text growth uses auto to avoid jitter.
@@ -117,17 +127,19 @@ watch(
 <template>
   <main class="talk">
     <div ref="scrollEl" class="log" @scroll="onScroll">
-      <template v-for="{ item, who, first } in rows" :key="item.id">
-        <div v-if="first" class="who" :class="who">
-          {{ who === 'you' ? 'You' : 'Butler' }}<time>{{ timeOfDay(new Date(item.at)) }}</time>
-        </div>
-        <div v-if="item.kind === 'user'" class="msg user" :class="{ partial: item.streaming }">{{ item.text }}</div>
-        <div v-else-if="item.kind === 'message'" class="msg" v-html="messageHtml(item)" />
-        <div v-else class="tool" :class="{ failed: item.kind === 'tool_output' }" :title="item.text">
-          <component :is="TOOL_ICONS[toolKind(item.tool ?? '')]" class="lucide" aria-hidden="true" />
-          {{ item.kind === 'tool_output' ? 'That did not work' : toolLabel(item.tool ?? 'tool') }}
-        </div>
-      </template>
+      <div v-for="turn in turns" :key="turn[0]!.item.id" class="turn">
+        <template v-for="{ item, who, first } in turn" :key="item.id">
+          <div v-if="first" class="who" :class="who">
+            {{ who === 'you' ? 'You' : 'Butler' }}<time>{{ timeOfDay(new Date(item.at)) }}</time>
+          </div>
+          <div v-if="item.kind === 'user'" class="msg user" :class="{ partial: item.streaming }">{{ item.text }}</div>
+          <div v-else-if="item.kind === 'message'" class="msg" v-html="messageHtml(item)" />
+          <div v-else class="tool" :class="{ failed: item.kind === 'tool_output' }" :title="item.text">
+            <component :is="TOOL_ICONS[toolKind(item.tool ?? '')]" class="lucide" aria-hidden="true" />
+            {{ item.kind === 'tool_output' ? 'That did not work' : toolLabel(item.tool ?? 'tool') }}
+          </div>
+        </template>
+      </div>
     </div>
 
     <form :data-mode="button" @submit.prevent="onSend">

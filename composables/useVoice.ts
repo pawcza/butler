@@ -1,8 +1,10 @@
 import { createLiveSocket, type LiveSocket } from '~/utils/live-socket'
+import { createMicHealth } from '~/utils/mic-health'
 import type { MicVAD } from '@ricky0123/vad-web'
 import type { BlockKind, ConversationThread, ServerEvent, SessionState } from '~/shared/types'
 import { MAX_JSON_FRAME_BYTES, PCM_SAMPLE_RATE, PRE_ROLL_RING_SECONDS, encodeAudioFrame } from '~/shared/audio'
 import { PcmRing } from '~/utils/pcm'
+import { WAKE_WORD_ENABLED } from '~/utils/consts'
 import { float32ToWav } from '~/utils/wav'
 import { createSpeechPlayer } from '~/utils/speech-player'
 import pcmCaptureUrl from '~/worklets/pcm-capture.ts?worker&url'
@@ -26,14 +28,14 @@ const STALE_STORAGE_KEYS = ['butler-tts-model', 'butler-tts-voice']
 /** Hard cap on bubbles — bounds in-memory reactive cost on very long-running sessions. */
 const MAX_LOG_ITEMS = 200
 /** Audio from just before a press goes out with it, so a quick start keeps its first word. */
-const PRE_ROLL_SAMPLES = PCM_SAMPLE_RATE * 0.6
+const PRE_ROLL_SAMPLES = PCM_SAMPLE_RATE * 0.9
 /**
  * After a bare wake word, audio from this long before the VAD reported its end. That stretch is
  * the VAD's trailing silence, so it only covers the VAD running a little behind the microphone.
  */
 const WAKE_PRE_ROLL_MARGIN = PCM_SAMPLE_RATE * 0.25
 /** A push-to-talk release keeps streaming this long, so the last word is never clipped. */
-const RELEASE_TAIL_MS = 200
+const RELEASE_TAIL_MS = 500
 /** The vad-web defaults, for the one stream the VAD and the capture share. */
 const MIC_CONSTRAINTS: MediaTrackConstraints = {
   channelCount: 1,
@@ -66,6 +68,7 @@ let live: LiveSocket | null = null
 let micStream: MediaStream | null = null
 let micCtx: AudioContext | null = null
 let micOpening: Promise<boolean> | null = null
+const micHealth = createMicHealth()
 /** Stops the gesture listeners that keep `micCtx` running. */
 let micGestureCleanup: (() => void) | null = null
 /** The latest seconds of microphone audio as 16 kHz PCM, for pre-roll. */
@@ -107,7 +110,7 @@ export function useVoice() {
   const isStreaming = ref(false)
 
   // Passive listening
-  const passiveEnabled = ref(true)
+  const passiveEnabled = ref(WAKE_WORD_ENABLED)
   const isPassive = ref(false)
 
   // True between a wake word with its command attached and the first server state event — masks STT latency
@@ -354,6 +357,7 @@ export function useVoice() {
       micStream = stream
       micCtx = ctx
       micGestureCleanup = keepRunning(ctx)
+      micHealth.opened()
       return true
     } catch (err) {
       stream?.getTracks().forEach((t) => t.stop())
@@ -388,6 +392,29 @@ export function useVoice() {
     micCtx = null
   }
 
+  /** Lets go of a microphone that stopped delivering sound, so the next `ensureMic` opens a fresh one. */
+  function dropDeadMic(): void {
+    if (!micStream || capturing.value) return
+    const tracks = micStream.getAudioTracks()
+    // a paused context delivers nothing either, and says nothing about the microphone
+    if (!(micCtx?.state === 'running' ? micHealth.dead(tracks) : micHealth.gone(tracks))) return
+    stopPassiveListening()
+    releaseMic()
+  }
+
+  /** Back on the page: replace a microphone that died meanwhile, and listen again. */
+  async function reviveMic(): Promise<void> {
+    if (document.visibilityState !== 'visible' || !micStream) return
+    void micCtx?.resume().catch(() => {})
+    // a resumed context takes a moment to deliver again
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const wasPassive = isPassive.value
+    dropDeadMic()
+    if (micStream) return
+    if (wasPassive) await startPassiveListening()
+    else await ensureMic()
+  }
+
   function isBusy(): boolean {
     return capturing.value || awaitingFinal || player.active.value || state.value !== 'IDLE'
       || isProcessingWake.value || vadPhase === 'active'
@@ -395,6 +422,7 @@ export function useVoice() {
 
   /** One ~100 ms frame of 16 kHz PCM from the worklet. */
   function onMicFrame(pcm: Int16Array): void {
+    micHealth.frame(pcm)
     ring.write(pcm)
     if (isBusy()) lastBusyAt = ring.position
     if (capturing.value && ws?.readyState === WebSocket.OPEN) ws.send(encodeAudioFrame(pcm))
@@ -445,13 +473,25 @@ export function useVoice() {
       return
     }
     if (awaitingServerState) return
-    playAckSound()
     const gen = ++pressGen
+    // taken now: whatever is said while the microphone is being seen to is kept
+    const from = ring.position - PRE_ROLL_SAMPLES
+    const wasPassive = isPassive.value
+    if (micStream && micHealth.gone(micStream.getAudioTracks())) dropDeadMic()
     if (!(await ensureMic())) return
+    void micCtx?.resume()
+    // no frames lately: give a context that was only paused a moment before replacing the microphone
+    if (micHealth.stalled()) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      if (micHealth.stalled()) {
+        dropDeadMic()
+        if (!(await ensureMic())) return
+      }
+    }
+    if (wasPassive && !vad) void startPassiveListening()
     // released while the microphone was opening
     if (gen !== pressGen) return
-    void micCtx?.resume()
-    openCapture(ring.position - PRE_ROLL_SAMPLES)
+    openCapture(from)
   }
 
   /**
@@ -500,6 +540,8 @@ export function useVoice() {
       const { command } = await $fetch<{ command: string | null }>('/api/wakeword', {
         method: 'POST',
         body: form,
+        // a request lost with the network would otherwise hold off every later wake word
+        timeout: 15_000,
       })
       if (command === null) return
 
@@ -619,16 +661,21 @@ export function useVoice() {
     connect()
     window.addEventListener('online', checkConnection)
     document.addEventListener('visibilitychange', checkConnection)
+    document.addEventListener('visibilitychange', reviveMic)
     const reopen = new URL(window.location.href).searchParams.get('c')
     if (reopen) void openConversation(reopen)
     const speechRecognition = await fetchSpeechRecognition()
     // Without speech recognition there is nothing to do with the mic, so don't ask for it.
-    if (passiveEnabled.value && speechRecognition) void startPassiveListening()
+    if (!speechRecognition) return
+    // opened now even without the wake word: push-to-talk needs what was said just before the press
+    if (passiveEnabled.value) void startPassiveListening()
+    else void ensureMic()
   })
 
   onUnmounted(() => {
     window.removeEventListener('online', checkConnection)
     document.removeEventListener('visibilitychange', checkConnection)
+    document.removeEventListener('visibilitychange', reviveMic)
     live?.close()
     live = null
     ws = null

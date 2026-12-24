@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { createFluid, type Fluid } from '~/utils/fluid/renderer'
-import type { FluidState } from '~/utils/fluid/swarm'
+import type { FluidState } from '~/utils/fluid/state'
 
 const props = defineProps<{
   state: FluidState
@@ -16,6 +16,8 @@ let fluid: Fluid | null = null
 /** Shown with `?fps` in the address, to judge speed on a device. */
 const stats = ref('')
 let meter: ReturnType<typeof setInterval> | undefined
+
+defineExpose({ cut: (ax: number, ay: number, bx: number, by: number) => fluid?.cut(ax, ay, bx, by) })
 
 onMounted(() => {
   if (!canvas.value) return
@@ -41,5 +43,5 @@ onUnmounted(() => {
 
 <template>
   <canvas ref="canvas" aria-hidden="true" />
-  <output v-if="stats" style="position:fixed;z-index:20;left:8px;bottom:90px;padding:4px 8px;border-radius:8px;background:#000c;color:#fff;font:600 12px ui-monospace,monospace">{{ stats }}</output>
+  <output v-if="stats" class="fps">{{ stats }}</output>
 </template>

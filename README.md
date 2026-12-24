@@ -6,7 +6,7 @@ Butler is the face: it listens, shows the conversation and speaks. The thinking 
 
 ![Butler answering, with its ferrofluid shape above the chat](docs/screenshot.png)
 
-- **Talk or type:** hold click or space to speak, say the wake word, or use the chat box.
+- **Talk or type:** hold click or space to speak, or use the chat box. The wake word is switched off for now (`WAKE_WORD_ENABLED` in `utils/consts.ts`).
 - **Any brain:** Ollama, OpenAI, an agent, or anything else with a streaming `/chat/completions` or an AG-UI endpoint.
 - **Answers out loud:** it starts speaking while the model is still writing, sentence by sentence, and highlights the word it is on. Stop it (button or Escape), pause it, or talk over it.
 - **Tools:** connect MCP servers and the model can use them.
@@ -17,7 +17,7 @@ Built with Nuxt, Vue, TypeScript and WebGL2.
 
 - **A streaming voice pipeline:** the browser sends microphone audio over WebSocket. The server transcribes it, streams a model response and queues sentences for speech as they become available.
 - **Interruptible by design:** a new utterance can stop playback and cancel a response in progress, including a pending tool call. Text already received remains in the conversation.
-- **An animated interface:** a liquid shape and its droplets change with the assistant's state; the chat highlights an estimate of the words being spoken.
+- **An animated interface:** a liquid shape changes with the assistant's state, and you can cut through it; the chat highlights an estimate of the words being spoken.
 - **Open integrations:** the model and optional speech services use OpenAI-compatible endpoints. MCP servers can supply tools over stdio or HTTP.
 - **Testable boundaries:** speech and transcription components accept injected engines, and the tests use a scripted OpenAI-compatible server and an MCP fixture instead of real model calls.
 

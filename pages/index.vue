@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { LoaderCircle, Maximize, Minimize, Pause, Play, Square } from 'lucide-vue-next'
-import type { FluidState } from '~/utils/fluid/swarm'
+import type { FluidState } from '~/utils/fluid/state'
 
 const {
   state,
@@ -101,6 +101,79 @@ function onPressEnd(): void {
   stopTalking()
 }
 
+/*
+ * Two gestures. Holding the shape still talks; dragging cuts, and a drag may start anywhere that is
+ * not a control. Talking starts a moment late, so most drags show themselves first (the pre-roll keeps
+ * what was said meanwhile), and a drag begun soon after still takes the capture back and cuts.
+ */
+const HOLD_AFTER_MS = 300
+const LATE_DRAG_MS = 1200
+const SWIPE_PX = 10
+const LATE_SWIPE_PX = 40
+/** Where a press belongs to something else. */
+const CONTROLS = 'button, header, form, .log, dialog, input, textarea, a'
+const scene = ref<{ cut: (ax: number, ay: number, bx: number, by: number) => void } | null>(null)
+
+interface Touching {
+  id: number
+  x: number
+  y: number
+  since: number
+  onShape: boolean
+  cutting: boolean
+  holding: ReturnType<typeof setTimeout> | undefined
+}
+let touch: Touching | null = null
+
+function onDown(e: PointerEvent): void {
+  if (touch || e.button !== 0 || !(e.target instanceof Element) || e.target.closest(CONTROLS)) return
+  e.preventDefault()
+  const onShape = e.target.closest('.stage') !== null
+  const next: Touching = { id: e.pointerId, x: e.clientX, y: e.clientY, since: Date.now(), onShape, cutting: false, holding: undefined }
+  if (onShape) next.holding = setTimeout(() => { next.holding = undefined; beginSpeaking() }, HOLD_AFTER_MS)
+  touch = next
+}
+
+function onMove(e: PointerEvent): void {
+  if (!touch || touch.id !== e.pointerId) return
+  if (!touch.cutting) {
+    const moved = Math.hypot(e.clientX - touch.x, e.clientY - touch.y)
+    const talking = touch.onShape && !touch.holding
+    if (moved < (talking ? LATE_SWIPE_PX : SWIPE_PX)) return
+    if (talking) {
+      // well into a sentence, a wandering finger is not a cut
+      if (Date.now() - touch.since > LATE_DRAG_MS) return
+      if (isRecording.value) {
+        isRecording.value = false
+        stopTalking(true)
+      }
+    }
+    clearTimeout(touch.holding)
+    touch.holding = undefined
+    touch.cutting = true
+  }
+  scene.value?.cut(touch.x, touch.y, e.clientX, e.clientY)
+  touch.x = e.clientX
+  touch.y = e.clientY
+}
+
+function onUp(e: PointerEvent): void {
+  if (!touch || touch.id !== e.pointerId) return
+  const { cutting, holding, onShape } = touch
+  touch = null
+  if (cutting || !onShape) return
+  // a tap still silences speech, as a press does
+  if (holding) {
+    clearTimeout(holding)
+    if (e.type === 'pointerup') beginSpeaking()
+  }
+  onPressEnd()
+}
+
+const POINTER = [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onUp]] as const
+onMounted(() => { for (const [type, handler] of POINTER) window.addEventListener(type, handler) })
+onUnmounted(() => { for (const [type, handler] of POINTER) window.removeEventListener(type, handler) })
+
 function handleKeyDown(e: KeyboardEvent): void {
   if (e.target instanceof Element && e.target.closest('dialog, header')) return
   if (e.code === 'Escape' && isSpeaking.value) {
@@ -128,17 +201,13 @@ onUnmounted(() => {
   window.removeEventListener('keyup', handleKeyUp)
 })
 
-const LABELS: Record<FluidState, [string, string]> = {
-  IDLE: ['Ready', 'Hold the button or space'],
-  LISTENING: ['Listening', 'Release to send'],
-  THINKING: ['Thinking', 'Working on it'],
-  SPEAKING: ['Speaking', 'Press to interrupt'],
-}
-/** The colour of the state line and the button, to match the ink the liquid takes. */
+/** Said to screen readers only: on screen the shape itself tells the state. */
+const LABELS: Record<FluidState, string> = { IDLE: 'Ready', LISTENING: 'Listening', THINKING: 'Thinking', SPEAKING: 'Speaking' }
+/** The colour of the button, to match the ink the liquid takes. */
 const COLOURS: Record<FluidState, string> = { IDLE: '#121113', LISTENING: '#1b2f52', THINKING: '#4f381c', SPEAKING: '#5c1f22' }
-const label = computed<[string, string]>(() => {
-  if (!isConnected.value) return ['Offline', 'Reconnecting']
-  if (activeState.value === 'SPEAKING' && isPaused.value) return ['Paused', 'Press to interrupt']
+const label = computed(() => {
+  if (!isConnected.value) return 'Offline'
+  if (activeState.value === 'SPEAKING' && isPaused.value) return 'Paused'
   return LABELS[activeState.value]
 })
 
@@ -157,7 +226,7 @@ const unsupported = ref(false)
 
 <template>
   <ClientOnly>
-    <FluidScene :state="activeState" :stage="stageEl" :text="textEl" @unsupported="unsupported = true" />
+    <FluidScene ref="scene" :state="activeState" :stage="stageEl" :text="textEl" @unsupported="unsupported = true" />
   </ClientOnly>
 
   <div class="app" :class="{ offline: !isConnected }" :style="{ '--state': COLOURS[activeState] }">
@@ -182,12 +251,16 @@ const unsupported = ref(false)
 
     <div
       ref="stageEl" class="stage"
-      @pointerdown="onPressStart" @pointerup="onPressEnd" @pointercancel="onPressEnd" @pointerleave="onPressEnd"
+     
       @contextmenu.prevent
     >
       <div class="state" aria-live="polite">
-        <LoaderCircle v-if="!isConnected" class="lucide spin" aria-hidden="true" />
-        <span><b>{{ label[0] }}</b> {{ unsupported ? 'This browser cannot draw the fluid' : label[1] }}</span>
+        <span class="sr-only">{{ label }}</span>
+        <template v-if="!isConnected">
+          <LoaderCircle class="lucide spin" aria-hidden="true" />
+          <span aria-hidden="true">Reconnecting</span>
+        </template>
+        <span v-else-if="unsupported">This browser cannot draw the fluid</span>
         <span v-if="isSpeaking" class="speech" @pointerdown.stop @pointerup.stop>
           <button v-if="isPlaying" type="button" :aria-label="isPaused ? 'Resume speech' : 'Pause speech'" @click="isPaused ? resumeSpeaking() : pauseSpeaking()">
             <component :is="isPaused ? Play : Pause" class="lucide" aria-hidden="true" />
