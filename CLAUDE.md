@@ -33,6 +33,7 @@ Single Nuxt 3 project. Nitro is the backend (REST + WebSocket), Vue the frontend
 - `server/utils/config.ts`: validates env vars with Zod at module load and exits on failure.
 - `server/plugins/startup.ts`: connects MCP and warms up STT without blocking startup.
 - `shared/types.ts`: the WebSocket event contract and stored thread types. `shared/speech.ts`: sentence splitting and the word-timing estimate. `shared/audio.ts`: the PCM format and the binary frame tag.
+- `utils/live-socket.ts`: the client's connection to `/ws`. It reconnects with backoff and pings every 25 s (answered `pong`), so proxies don't cut an idle socket.
 - `composables/useVoice.ts`: client audio, VAD, wake word and WebSocket state. One microphone stream, opened once and kept open, feeds both the VAD and `worklets/pcm-capture.ts`.
 - `worklets/pcm-capture.ts`: AudioWorklet that resamples the microphone to 16 kHz mono Int16 in 100 ms frames, using `StreamResampler` from `utils/pcm.ts`. The client keeps the last seconds in a `PcmRing` for pre-roll.
 - `utils/speech-player.ts`: client playback of the `audio` clips: decoded on arrival and scheduled on the AudioContext clock (`source.start(when)`), each where the one before ends; pause (suspends the AudioContext), stop, and the estimated spoken-word progress that `components/ChatLog.vue` renders as marks through `renderInlineMarkdown(text, marks)`.

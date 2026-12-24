@@ -34,6 +34,7 @@ export interface ConversationThread {
 
 // WebSocket events: server -> client
 export type ServerEvent =
+  | { type: 'pong' }
   | { type: 'state'; state: SessionState }
   /** What has been heard so far of the utterance still being spoken. Replaced by later partials. */
   | { type: 'transcript_partial'; id: string; text: string }
@@ -73,6 +74,8 @@ export type ServerEvent =
 // WebSocket messages: client -> server, as JSON. Microphone audio goes between `audio_start` and
 // `audio_end` as binary frames tagged with AUDIO_FRAME_TAG (see shared/audio.ts).
 export type ClientMessage =
+  /** Keeps a quiet connection open; answered with `pong`. */
+  | { type: 'ping' }
   | { type: 'command'; text: string }
   /**
    * Open a capture. Accepted while the session is IDLE, when only speech is left of the turn

@@ -121,6 +121,10 @@ canvas{pointer-events:none}
 .msg,.log .tool,textarea,input{user-select:text}
 .stage{pointer-events:auto;touch-action:none;cursor:pointer}
 .stage .state{cursor:default}
+.offline .state::before{display:none}
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
 .offline .brand::after{content:" offline";font-size:11px;font-weight:600;color:var(--soft);text-transform:none;letter-spacing:0}
 .speech{display:flex;gap:4px;margin-left:4px}
 .speech button{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border:1px solid var(--line);border-radius:999px;background:#f8f6f1}

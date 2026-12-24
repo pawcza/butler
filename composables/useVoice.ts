@@ -1,3 +1,4 @@
+import { createLiveSocket, type LiveSocket } from '~/utils/live-socket'
 import type { MicVAD } from '@ricky0123/vad-web'
 import type { BlockKind, ConversationThread, ServerEvent, SessionState } from '~/shared/types'
 import { MAX_JSON_FRAME_BYTES, PCM_SAMPLE_RATE, PRE_ROLL_RING_SECONDS, encodeAudioFrame } from '~/shared/audio'
@@ -60,6 +61,7 @@ let minWindowTimer: ReturnType<typeof setTimeout> | null = null
 let releaseTailTimer: ReturnType<typeof setTimeout> | null = null
 
 let ws: WebSocket | null = null
+let live: LiveSocket | null = null
 // One microphone stream, opened once and kept open. The PCM worklet and the VAD both read it.
 let micStream: MediaStream | null = null
 let micCtx: AudioContext | null = null
@@ -153,26 +155,41 @@ export function useVoice() {
 
   function connect(): void {
     // Close stale connection (HMR reload, re-mount, etc.)
-    if (ws) {
-      ws.onclose = null // prevent isConnected flip
-      ws.close()
-      ws = null
-    }
+    live?.close()
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    ws = new WebSocket(`${protocol}//${window.location.host}/ws`)
+    live = createLiveSocket(() => new WebSocket(`${protocol}//${window.location.host}/ws`), {
+      onOpen: () => {
+        ws = live?.current() ?? null
+        isConnected.value = true
+        // the server's session is per connection: tell a fresh one which thread we're in
+        syncConversation()
+      },
+      onClose: () => {
+        ws = null
+        isConnected.value = false
+        // the server dropped any capture and turn with the socket
+        isStreaming.value = false
+        isProcessingWake.value = false
+        serverState = 'IDLE'
+        if (!player.active.value) state.value = 'IDLE'
+        resetCapture()
+        void reloadIfSignedOut()
+      },
+      onMessage: handleMessage,
+    })
+  }
 
-    ws.onopen = () => {
-      isConnected.value = true
-      // the server's session is per connection: tell a fresh one which thread we're in
-      syncConversation()
+  /** A session that ran out refuses the socket for good: reload, which leads to the login page. */
+  async function reloadIfSignedOut(): Promise<void> {
+    try {
+      await $fetch('/api/capabilities')
+    } catch (err) {
+      if ((err as { statusCode?: number }).statusCode === 401) window.location.reload()
     }
-    ws.onclose = () => {
-      isConnected.value = false
-      // the server dropped any capture with the socket
-      resetCapture()
-    }
-    ws.onerror = () => { error.value = 'WebSocket connection failed' }
-    ws.onmessage = (ev: MessageEvent) => handleMessage(ev)
+  }
+
+  function checkConnection(): void {
+    if (document.visibilityState === 'visible') live?.check()
   }
 
   /** The server has no capture of ours: forget everything about it. */
@@ -600,6 +617,8 @@ export function useVoice() {
   onMounted(async () => {
     for (const key of STALE_STORAGE_KEYS) localStorage.removeItem(key)
     connect()
+    window.addEventListener('online', checkConnection)
+    document.addEventListener('visibilitychange', checkConnection)
     const reopen = new URL(window.location.href).searchParams.get('c')
     if (reopen) void openConversation(reopen)
     const speechRecognition = await fetchSpeechRecognition()
@@ -608,7 +627,11 @@ export function useVoice() {
   })
 
   onUnmounted(() => {
-    ws?.close()
+    window.removeEventListener('online', checkConnection)
+    document.removeEventListener('visibilitychange', checkConnection)
+    live?.close()
+    live = null
+    ws = null
     stopPassiveListening()
     releaseMic()
   })

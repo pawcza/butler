@@ -97,7 +97,9 @@ export default defineWebSocketHandler({
       // a capture in progress counts as busy too, so a typed command can't overlap it
       const busy = session.getState() !== 'IDLE' || captures.has(peer.id)
 
-      if (parsed.type === 'stop_speech') {
+      if (parsed.type === 'ping') {
+        send(peer, { type: 'pong' })
+      } else if (parsed.type === 'stop_speech') {
         session.stopSpeech()
         log.info('speech stopped by the client')
       } else if (parsed.type === 'set_conversation') {

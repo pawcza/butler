@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Maximize, Minimize, Pause, Play, Square } from 'lucide-vue-next'
+import { LoaderCircle, Maximize, Minimize, Pause, Play, Square } from 'lucide-vue-next'
 import type { FluidState } from '~/utils/fluid/swarm'
 
 const {
@@ -186,6 +186,7 @@ const unsupported = ref(false)
       @contextmenu.prevent
     >
       <div class="state" aria-live="polite">
+        <LoaderCircle v-if="!isConnected" class="lucide spin" aria-hidden="true" />
         <span><b>{{ label[0] }}</b> {{ unsupported ? 'This browser cannot draw the fluid' : label[1] }}</span>
         <span v-if="isSpeaking" class="speech" @pointerdown.stop @pointerup.stop>
           <button v-if="isPlaying" type="button" :aria-label="isPaused ? 'Resume speech' : 'Pause speech'" @click="isPaused ? resumeSpeaking() : pauseSpeaking()">
