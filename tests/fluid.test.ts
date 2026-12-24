@@ -36,7 +36,7 @@ describe('pieces', () => {
 
 describe('swarm', () => {
   it('stays on or near the page through every state', () => {
-    const swarm = new Swarm(1200)
+    const swarm = new Swarm(false)
     let time = 0
     for (const state of ['IDLE', 'LISTENING', 'THINKING', 'SPEAKING', 'IDLE'] as FluidState[]) {
       for (let i = 0; i < 600; i++) swarm.drive(1 / 60, time += 1 / 60, state, stage)
@@ -48,7 +48,7 @@ describe('swarm', () => {
   })
 
   it('writes a droplet for each and leaves the core slot free', () => {
-    const swarm = new Swarm(400)
+    const swarm = new Swarm(true)
     const out = new Float32Array((MAX_DROPS + 1) * 4)
     swarm.drive(1 / 60, 0, 'IDLE', stage)
     swarm.write(out, stage)

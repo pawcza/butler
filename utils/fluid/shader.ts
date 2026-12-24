@@ -9,6 +9,7 @@ precision highp int;
 uniform vec2 u_res,u_center; uniform float u_unit,u_time,u_energy,u_goo; uniform vec3 u_ink;
 uniform vec4 u_a[24]; uniform vec3 u_b[24], u_c[24]; /* ends of each piece, thickness in u_a.w, and its bend */
 uniform vec4 u_drop[91]; uniform float u_stick; /* 90 droplets and the core */ uniform vec4 u_text; uniform vec3 u_tint;
+uniform highp usampler2D u_tiles; uniform float u_tile; /* what each patch of the screen can see */
 out vec4 o;
 uint pieces=0u; int near[16]; int count=0;            /* which of them this pixel's ray can touch */
 
@@ -74,12 +75,18 @@ void main(){
   vec3 ro=vec3(s*(1.-persp),5.), rd=normalize(vec3(s,0.)-ro);
   /* anything close enough to bend the surface has to be included, or the liquid comes out sliced */
   float blend=u_stick/u_unit;
-  for(int i=0;i<91;i++){
-    vec4 q=u_drop[i];
-    if(q.w>0.&&count<16&&touches(ro,rd,q.xyz,q.w+blend+.06)) near[count++]=i;
+  uvec4 seen=texelFetch(u_tiles,ivec2(f/u_tile),0);
+  for(int w=0;w<3;w++){
+    uint bits=seen[w];
+    for(int i=w*32;bits!=0u&&count<16;i++,bits>>=1){
+      if((bits&1u)==0u) continue;
+      vec4 q=u_drop[i];
+      if(touches(ro,rd,q.xyz,q.w+blend+.06)) near[count++]=i;
+    }
   }
   float reach=u_goo+(count>0?.21:.02);
   for(int i=0;i<24;i++){
+    if((seen.a&(1u<<i))==0u) continue;
     vec3 a=u_a[i].xyz, b=u_b[i];
     if(touches(ro,rd,(a+b)*.5,length(b-a)*.5+length(u_c[i])+u_a[i].w+reach)) pieces|=1u<<i;
   }

@@ -47,8 +47,8 @@ export class Swarm {
   private talk = 0
   private settled = false
 
-  constructor(width: number, private readonly calm: boolean = false) {
-    this.drops = Array.from({ length: width < 760 ? NARROW_DROPS : MAX_DROPS }, (_, i) => ({
+  constructor(small: boolean, private readonly calm: boolean = false) {
+    this.drops = Array.from({ length: small ? NARROW_DROPS : MAX_DROPS }, (_, i) => ({
       companion: i < 16,
       hx: Math.random(), hy: Math.random(), x: 0, y: 0, vx: 0, vy: 0,
       r: 2 + Math.pow(Math.random(), 2.4) * 9,

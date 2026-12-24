@@ -3,6 +3,8 @@ import { Pieces } from './pieces'
 import { FLUID, VERT } from './shader'
 import { PIECES, distance, type ShapeName, type Vec3 } from './shapes'
 import { MAX_DROPS, Swarm, type FluidState, type Stage } from './swarm'
+import { TILE, fillTiles } from './tiles'
+import { MOBILE_QUERY } from '../consts'
 
 /** Each state has a shape and an ink. */
 export const LOOK: Record<FluidState, { shape: ShapeName; ink: Vec3; tint: Vec3 }> = {
@@ -40,7 +42,8 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
   const pieces = new Pieces(calm)
-  const swarm = new Swarm(window.innerWidth, calm)
+  const mobile = matchMedia(MOBILE_QUERY)
+  const swarm = new Swarm(mobile.matches, calm)
   const a = new Float32Array(PIECES * 4)
   const b = new Float32Array(PIECES * 3)
   const c = new Float32Array(PIECES * 3)
@@ -58,7 +61,15 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     res: uniform('u_res'), center: uniform('u_center'), unit: uniform('u_unit'), time: uniform('u_time'),
     energy: uniform('u_energy'), ink: uniform('u_ink'), goo: uniform('u_goo'), stick: uniform('u_stick'),
     a: uniform('u_a'), b: uniform('u_b'), c: uniform('u_c'), drop: uniform('u_drop'), tint: uniform('u_tint'), text: uniform('u_text'),
+    tiles: uniform('u_tiles'), tile: uniform('u_tile'),
   }
+
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  let tiles = new Uint32Array(0)
+  let cols = 0
+  let rows = 0
 
   let state: FluidState = 'IDLE'
   let ink = [...LOOK.IDLE.ink] as Vec3
@@ -77,6 +88,8 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
 
   function frame(now: number): void {
     request = requestAnimationFrame(frame)
+    // no more than 60 a second: a faster screen would double the work for nothing anyone would see
+    if (now - last < 1000 / 70) return
     const box = layout()
     if (!box) return
     const raw = (now - last) / 1000
@@ -93,7 +106,8 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     if (raw > 0.028 && raw < 0.5) slow++
     else slow = Math.max(0, slow - 2)
     if (slow > 40 && quality > 0.8) { quality -= 0.1; slow = 0 }
-    const dpr = Math.min(window.devicePixelRatio, 1.75) * quality
+    // phone screens are dense enough to take a softer picture
+    const dpr = Math.min(window.devicePixelRatio, mobile.matches ? 1.25 : 1.75) * quality
     const W = window.innerWidth, H = window.innerHeight
     const w = Math.round(W * dpr), h = Math.round(H * dpr)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
@@ -130,7 +144,22 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     core = towards(core, state === 'LISTENING' ? 0.14 + Math.min(held, 4) * 0.035 + energy * 0.07 : -0.1, 6)
     drops.set([0, 0, 0, core], MAX_DROPS * 4)
 
+    const goo = 0.0008 + pieces.goo * 0.16
+    const tile = Math.max(1, Math.round(TILE * dpr))
+    if (cols !== Math.ceil(w / tile) || rows !== Math.ceil(h / tile)) {
+      cols = Math.ceil(w / tile)
+      rows = Math.ceil(h / tile)
+      tiles = new Uint32Array(cols * rows * 4)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, cols, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, null)
+    }
+    fillTiles(tiles, cols, rows,
+      { cx: stage.cx * dpr, cy: stage.cy * dpr, unit: unit * dpr, tile, blend: 13 / unit, goo },
+      drops, a, b, c)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, tiles)
+
     gl.useProgram(program)
+    gl.uniform1i(u.tiles, 0)
+    gl.uniform1f(u.tile, tile)
     gl.viewport(0, 0, w, h)
     gl.uniform2f(u.res, w, h)
     gl.uniform2f(u.center, stage.cx * dpr, stage.cy * dpr)
@@ -139,7 +168,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     gl.uniform1f(u.energy, energy)
     gl.uniform3fv(u.ink, ink)
     gl.uniform3fv(u.tint, tint)
-    gl.uniform1f(u.goo, 0.0008 + pieces.goo * 0.16)
+    gl.uniform1f(u.goo, goo)
     gl.uniform1f(u.stick, 13 * dpr)
     gl.uniform4fv(u.a, a)
     gl.uniform3fv(u.b, b)
