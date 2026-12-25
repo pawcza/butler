@@ -304,7 +304,7 @@ describe('createSpeechQueue', () => {
       ])
       calls[0]?.resolve('audio')
       await vi.advanceTimersByTimeAsync(0)
-      expect(events.slice(-2).map((e) => e.type)).toEqual(['block_remove', 'audio'])
+      expect(events.slice(-2).map((e) => e.type)).toEqual(['audio', 'block_remove'])
       expect(blocks(events).at(-1)).toEqual({ type: 'block_remove', blockId: 'speech-warming-1' })
     })
 

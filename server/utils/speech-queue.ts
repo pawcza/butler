@@ -1,8 +1,7 @@
 import type { ServerEvent } from '~/shared/types'
-import { spokenMask, spokenText, splitFirstSentence, splitSentences } from '~/shared/speech'
+import { spokenMask, spokenText, splitFirstSentence, splitSentences, WARMING_LABEL } from '~/shared/speech'
 
-/** The label of the activity bubble shown while the speech server is slow to answer. */
-export const WARMING_LABEL = 'Warming up the speech model'
+export { WARMING_LABEL }
 
 /**
  * The speech engine can't be reached or timed out. The queue gives up on the turn's speech at once,
@@ -107,7 +106,6 @@ export function createSpeechQueue<Voice>(options: SpeechQueueOptions<Voice>) {
       const head = jobs[0]
       if (!head?.result) break
       jobs.shift()
-      closeWarming()
       if ('audio' in head.result) {
         lastEmitAt = Date.now()
         options.emit({
@@ -117,6 +115,8 @@ export function createSpeechQueue<Voice>(options: SpeechQueueOptions<Voice>) {
           ...(head.block ? { block: head.block } : {}),
         })
       }
+      // after the audio: on a slow line the clip takes a while to arrive, and the notice stays until it has
+      closeWarming()
     }
     watchHead()
     settle()

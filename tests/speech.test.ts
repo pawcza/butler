@@ -147,7 +147,7 @@ describe('spokenText', () => {
 
   it('reads a link as its label, the url never', () => {
     expect(said('See [the docs](https://example.com/a_b_c?x=1) for more.')).toBe('See the docs for more.')
-    expect(said('A picture: ![the lamp](http://x.test/l.png).')).toBe('A picture: the lamp.')
+    expect(said('A picture: ![the lamp](http://x.test/l.png).')).toBe('A picture: .')
     expect(said('[**Bold** link](https://x.test) and _after_')).toBe('Bold link and after')
   })
 

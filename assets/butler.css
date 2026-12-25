@@ -53,6 +53,10 @@ header.light,.dock.light{color:var(--light)}
 .a .w.now{position:relative;color:#ffb375;transition:none;animation:shout .42s cubic-bezier(.2,.9,.2,1)}
 @keyframes shout{40%{scale:1.05;translate:0 -.09em}}
 .a .waiting{opacity:.3}
+.a img,.msg img{display:block;max-width:100%;max-height:38vh;margin:.35em 0;border-radius:16px;box-shadow:0 6px 30px rgb(0 0 0/.4)}
+.doing{flex:none;min-height:20px;font-size:15px;font-weight:700;line-height:20px;color:#ffb375}
+.doing:not(:empty){animation:breathe 1.4s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.45}}
 .a code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8em}
 .tools{display:flex;flex-wrap:wrap;gap:8px}
 .tools li{border-radius:20px;background:#f7f4ed1f;font-size:14px;font-weight:650;animation:rise .3s both}

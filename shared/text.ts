@@ -85,6 +85,9 @@ function linkTails(text: string): TextRange[] {
   return [...text.matchAll(/\]\(https?:\/\/[^\s)]+\)/g)].map((m) => ({ start: m.index, end: m.index + m[0].length }))
 }
 
+/** A picture in the raw text: `![what it shows](https://…)`. Only https, so the page never loads one in the clear. */
+const IMAGE = /!\[([^\]\n]*)\]\((https:\/\/[^\s)]+)\)/g
+
 /**
  * Pulls a mark in from markdown syntax, so the span it becomes sits inside the element the words
  * belong to: after `**`, `_`, a backtick or `[` at the start, before them at the end, and before
@@ -110,9 +113,13 @@ function settleMark(text: string, mark: TextMark, tails: readonly TextRange[]): 
  */
 export function renderInlineMarkdown(text: string, marks: readonly TextMark[] = []): string {
   const tails = marks.length > 0 ? linkTails(text) : []
+  const pictures = marks.length > 0 ? [...text.matchAll(IMAGE)].map((m) => ({ start: m.index, end: m.index + m[0].length })) : []
   const settled = MARK_PRIVATE_USE.test(text)
     ? []
-    : marks.map((mark) => settleMark(text, mark, tails)).filter((mark): mark is TextMark => mark !== null)
+    : marks
+        .filter((mark) => !pictures.some((p) => mark.start < p.end && mark.end > p.start))
+        .map((mark) => settleMark(text, mark, tails))
+        .filter((mark): mark is TextMark => mark !== null)
   const classes = [...new Set(settled.map((mark) => mark.className))]
 
   let marked = ''
@@ -124,7 +131,14 @@ export function renderInlineMarkdown(text: string, marks: readonly TextMark[] = 
   }
   marked += text.slice(at)
 
-  let s = escapeHtml(marked)
+  // a picture still arriving is held back rather than shown as its address
+  let s = escapeHtml(marked.replace(/!\[[^\]\n]*(?:\](?:\([^\s)]*)?)?$/, ''))
+  // set aside while the rest is rewritten: an underscore or asterisk in an address is not emphasis
+  const images: string[] = []
+  s = s.replace(IMAGE, (_, alt: string, url: string) => {
+    images.push(`<img src="${url}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`)
+    return `\uE200${images.length - 1}\uE201`
+  })
   s = s.replace(/\*\*([^\n*][^\n]*?)\*\*/g, '<strong>$1</strong>')
   s = s.replace(/__([^\n_][^\n]*?)__/g, '<strong>$1</strong>')
   s = s.replace(/(^|[^*])\*(?!\s)([^\n*]+?)\*(?!\*)/g, '$1<em>$2</em>')
@@ -138,5 +152,6 @@ export function renderInlineMarkdown(text: string, marks: readonly TextMark[] = 
     s = s.replace(/([-])/g, (_, c: string) => `<span class="${escapeHtml(classes[c.charCodeAt(0) - MARK_CLASS_BASE] ?? '')}">`)
     s = s.replaceAll(MARK_CLOSE, '</span>')
   }
+  s = s.replace(/\uE200(\d+)\uE201/g, (_, i: string) => images[Number(i)] ?? '')
   return s
 }

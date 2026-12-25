@@ -28,7 +28,7 @@ watch(() => props.turns.length, toEnd)
           Butler<time v-if="turn.replies[0]">{{ messageStamp(new Date(turn.replies[0].at)) }}</time>
         </p>
         <ToolChips :tools="turn.tools" expandable />
-        <p v-for="reply in turn.replies" :key="reply.id" class="msg" v-html="renderInlineMarkdown(reply.text)" />
+        <p v-for="reply in turn.replies" :key="reply.id" class="msg" v-html="renderInlineMarkdown(reply.text)" @error.capture="($event.target as HTMLElement).remove()" />
       </article>
     </div>
   </section>

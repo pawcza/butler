@@ -247,6 +247,18 @@ function startChat(): void {
   closeAll()
 }
 
+/** Said in words while there is nothing to hear: the shape alone doesn't tell these apart. */
+const doing = computed(() => {
+  if (listening.value) return ''
+  // speech is on its way but no sound yet: the model is loading, or the clip is still arriving
+  if (isSpeaking.value) return isPlaying.value ? '' : 'Getting my voice ready'
+  const turn = current.value
+  const thinking = activeState.value === 'THINKING' || (isStreaming.value && !turn?.replies.some((r) => r.text))
+  if (!thinking) return ''
+  if (turn?.question?.streaming) return 'Writing down what you said'
+  return turn?.tools.some((t) => t.status === 'busy') ? 'Working on it' : 'Thinking'
+})
+
 /** Said to screen readers only: on screen the shape itself tells the state. */
 const LABELS: Record<FluidState, string> = { IDLE: 'Ready', LISTENING: 'Listening', THINKING: 'Thinking', SPEAKING: 'Speaking' }
 const label = computed(() => {
@@ -281,7 +293,7 @@ const label = computed(() => {
   <ClientOnly>
     <SpokenOverlay
       :visible="overlay && !pane && !offline && !problem" :turn="current" :listening="listening"
-      :speaking="isSpeaking || isStreaming" :speech="speechProgress" :closable="!busy" @dismiss="closeOverlay"
+      :speaking="isSpeaking || isStreaming" :speech="speechProgress" :doing="doing" :closable="!busy" @dismiss="closeOverlay"
     />
     <!-- one for all panes: switching between them changes only what is on it -->
     <div class="backdrop" :class="{ on: !!pane }" aria-hidden="true" />

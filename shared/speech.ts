@@ -1,5 +1,8 @@
 /** Pure, isomorphic helpers for speaking a message block sentence by sentence and following it word by word. */
 
+/** The label of the activity bubble shown while the speech server is slow to answer. */
+export const WARMING_LABEL = 'Warming up the speech model'
+
 /** A stretch of a block's text, as `[start, end)` character offsets. */
 export interface TextRange {
   start: number
@@ -116,11 +119,13 @@ export function spokenMask(text: string): boolean[] {
 
   dropWhole(/^[ \t]*(?:`{3,}[^\n`]*|(?:[-*_][ \t]*){3,})$/gm)
   dropWhole(new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]+|[-*+•][ \\t]+|\\d{1,3}[.)][ \\t]+(?!${POLISH_MONTH})|>[ \\t]*)`, 'gmu'))
-  // [label](url) and ![alt](url): the label stays
-  for (const m of [...scan.matchAll(/(!?)\[([^\]\n]*)\]\(([^)\n]*)\)/g)]) {
-    const labelStart = m.index + (m[1]?.length ?? 0) + 1
+  // a picture is shown, never read
+  dropWhole(/!\[[^\]\n]*\]\([^)\n]*\)/g)
+  // [label](url): the label stays
+  for (const m of [...scan.matchAll(/\[([^\]\n]*)\]\(([^)\n]*)\)/g)]) {
+    const labelStart = m.index + 1
     drop(m.index, labelStart)
-    drop(labelStart + (m[2]?.length ?? 0), m.index + m[0].length)
+    drop(labelStart + (m[1]?.length ?? 0), m.index + m[0].length)
   }
   for (const m of [...scan.matchAll(/(`+)([^`\n]+?)\1(?!`)/g)]) {
     const mark = m[1]?.length ?? 1
