@@ -11,6 +11,9 @@ const {
   error,
   chatLog,
   conversationId,
+  conversationTitle,
+  isTalking,
+  isSending,
   newConversation,
   openConversation,
   forgetConversation,
@@ -19,7 +22,6 @@ const {
   stopTalking,
   isProcessingWake,
   isWakeListening,
-  isCapturing,
   isSpeaking,
   isPlaying,
   isStreaming,
@@ -51,12 +53,11 @@ let pressStartedAt = 0
 
 // Virtual display state — resolves the client's own capture into display states.
 // Server LISTENING = transcribing audio (processing phase) → show as THINKING.
-// A capture that is really streaming to the server (button, space, or the window a bare wake word
-// opens) → show as LISTENING, whatever the server still says: a press over speech or over a reply
-// being written starts it before the server's state follows. A press that opened no capture shows nothing.
+// A held talk control (or the window a bare wake word opens) → LISTENING at once, whatever the server
+// still says. A release with speech in it → THINKING at once, though the capture runs on a moment.
 const activeState = computed<FluidState>(() => {
-  if (isWakeListening.value || isCapturing.value) return 'LISTENING'
-  if (isProcessingWake.value) return 'THINKING'
+  if (isTalking.value || isWakeListening.value) return 'LISTENING'
+  if (isSending.value || isProcessingWake.value) return 'THINKING'
   if (state.value === 'LISTENING') return 'THINKING'
   if (state.value === 'EXECUTING') return 'THINKING'
   return state.value
@@ -93,7 +94,8 @@ let leaving: ReturnType<typeof setTimeout> | undefined
 
 const current = computed(() => {
   const last = turns.value.at(-1) ?? null
-  return listening.value && last?.id === earlier.value ? null : last
+  // until something of this capture arrives, the exchange before it is not shown again
+  return last?.id === earlier.value ? null : last
 })
 
 function open(): void {
@@ -195,7 +197,7 @@ function onPressEnd(): void {
  * not a control. Talking starts a moment late, so most drags show themselves first (the pre-roll keeps
  * what was said meanwhile), and a drag begun soon after still takes the capture back and cuts.
  */
-const HOLD_AFTER_MS = 300
+const HOLD_AFTER_MS = 120
 const LATE_DRAG_MS = 1200
 const SWIPE_PX = 10
 const LATE_SWIPE_PX = 40
@@ -340,7 +342,7 @@ const label = computed(() => {
       :visible="overlay && !pane && !offline && !problem" :turn="current" :listening="listening"
       :speaking="isSpeaking || isStreaming" :speech="speechProgress" :counting="counting" @dismiss="dismiss"
     />
-    <HistoryPane v-if="pane === 'history'" :turns="turns" />
+    <HistoryPane v-if="pane === 'history'" :turns="turns" :title="conversationTitle ?? turns[0]?.question?.text ?? 'New chat'" />
     <ChatsPane
       v-if="pane === 'chats'" :active-id="conversationId" :disabled="!canInteract"
       @open="openChat" @new="startChat" @deleted="forgetConversation"

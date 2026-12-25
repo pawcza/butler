@@ -136,3 +136,19 @@ export class PcmRing {
     return out
   }
 }
+
+/** 20 ms of 16 kHz audio. */
+const VOICE_WINDOW = 320
+/** RMS above this, out of 32768, is someone talking rather than a quiet room: about -40 dBFS. */
+const VOICE_RMS = 330
+
+/** How many 20 ms stretches are loud enough to be speech. */
+export function voicedWindows(pcm: Int16Array): number {
+  let count = 0
+  for (let from = 0; from + VOICE_WINDOW <= pcm.length; from += VOICE_WINDOW) {
+    let sum = 0
+    for (let i = from; i < from + VOICE_WINDOW; i++) sum += pcm[i]! * pcm[i]!
+    if (Math.sqrt(sum / VOICE_WINDOW) > VOICE_RMS) count++
+  }
+  return count
+}

@@ -52,7 +52,7 @@ export class Pieces {
       for (let j = 0; j < CHUNK; j++) {
         const piece = this.list[k * CHUNK + j]!
         piece.next = { name, i: dest * CHUNK + (flip ? CHUNK - 1 - j : j), flip }
-        piece.wait = k * 0.055 + j * 0.028
+        piece.wait = k * 0.02 + j * 0.01
         piece.stiff = 30 + Math.random() * 26
         piece.turnDir = turnDir
       }

@@ -2,7 +2,7 @@
 import { renderInlineMarkdown } from '~/shared/text'
 import type { Turn } from '~/utils/turn'
 
-const props = defineProps<{ turns: Turn[] }>()
+const props = defineProps<{ turns: Turn[]; title: string }>()
 
 const column = ref<HTMLElement | null>(null)
 const toEnd = () => nextTick(() => column.value?.scrollTo({ top: column.value.scrollHeight }))
@@ -12,8 +12,10 @@ watch(() => props.turns.length, toEnd)
 
 <template>
   <section class="sheet" aria-label="This conversation">
+    <div class="pinned">
+      <h2 class="big title">{{ title }}</h2>
+    </div>
     <div ref="column" class="column">
-      <h2 class="big">This chat</h2>
       <p v-if="!turns.length" class="none">Nothing said yet.</p>
       <article v-for="turn in turns" :key="turn.id">
         <h3 v-if="turn.question">{{ turn.question.text }}</h3>

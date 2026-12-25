@@ -3,7 +3,7 @@ import { createMicHealth } from '~/utils/mic-health'
 import type { MicVAD } from '@ricky0123/vad-web'
 import type { BlockKind, ConversationThread, ServerEvent, SessionState } from '~/shared/types'
 import { MAX_JSON_FRAME_BYTES, PCM_SAMPLE_RATE, PRE_ROLL_RING_SECONDS, encodeAudioFrame } from '~/shared/audio'
-import { PcmRing } from '~/utils/pcm'
+import { PcmRing, voicedWindows } from '~/utils/pcm'
 import { WAKE_WORD_ENABLED } from '~/utils/consts'
 import { float32ToWav } from '~/utils/wav'
 import { createSpeechPlayer } from '~/utils/speech-player'
@@ -36,6 +36,10 @@ const PRE_ROLL_SAMPLES = PCM_SAMPLE_RATE * 0.9
 const WAKE_PRE_ROLL_MARGIN = PCM_SAMPLE_RATE * 0.25
 /** A push-to-talk release keeps streaming this long, so the last word is never clipped. */
 const RELEASE_TAIL_MS = 500
+/** A press is checked for speech from this long before it: not the whole pre-roll, which may hold other talk. */
+const VOICE_LEAD_SAMPLES = PCM_SAMPLE_RATE * 0.3
+/** 80 ms of speech: less is a click, a knock or nothing at all. */
+const VOICE_WINDOWS_NEEDED = 4
 /** The vad-web defaults, for the one stream the VAD and the capture share. */
 const MIC_CONSTRAINTS: MediaTrackConstraints = {
   channelCount: 1,
@@ -108,6 +112,13 @@ export function useVoice() {
   /** Thread id; null until the first message of a fresh conversation opens one. */
   const conversationId = ref<string | null>(null)
   const isStreaming = ref(false)
+  /** The talk control is down. The screen follows this, not the capture, which outlives the release. */
+  const isTalking = ref(false)
+  /** A release with speech in it is on its way and the server has not answered yet. */
+  const isSending = ref(false)
+  const conversationTitle = ref<string | null>(null)
+  /** Loud stretches heard in the capture so far. */
+  let voiced = 0
 
   // Passive listening
   const passiveEnabled = ref(WAKE_WORD_ENABLED)
@@ -197,6 +208,8 @@ export function useVoice() {
 
   /** The server has no capture of ours: forget everything about it. */
   function resetCapture(): void {
+    isTalking.value = false
+    isSending.value = false
     capturing.value = false
     awaitingFinal = false
     awaitingServerState = false
@@ -230,6 +243,8 @@ export function useVoice() {
           endWakeWindow()
         }
         if (event.state === 'IDLE') awaitingFinal = false
+        if (!capturing.value) isSending.value = false
+        else if (!isWakeListening.value && event.state === 'LISTENING') isTalking.value = false
         // Don't go IDLE while audio is still playing — stay in SPEAKING
         if (event.state === 'IDLE' && player.active.value) break
         state.value = event.state
@@ -238,6 +253,8 @@ export function useVoice() {
       case 'transcript_partial': {
         // late partials of a cancelled utterance are ignored
         if (!capturing.value && !awaitingFinal) break
+        // the server made words of it, however quiet it was
+        if (event.text.trim()) voiced = VOICE_WINDOWS_NEEDED
         liveTranscriptId = event.id
         const item = findBlock(event.id)
         if (item) item.text = event.text
@@ -259,6 +276,7 @@ export function useVoice() {
       }
       case 'transcript_discarded':
         awaitingFinal = false
+        isSending.value = false
         if (event.id === liveTranscriptId) liveTranscriptId = null
         removeLogItem(event.id)
         break
@@ -302,6 +320,7 @@ export function useVoice() {
         break
       case 'conversation':
         conversationId.value = event.conversation.id
+        conversationTitle.value = event.conversation.title
         setUrlConversation(event.conversation.id)
         break
       case 'audio':
@@ -425,6 +444,7 @@ export function useVoice() {
     micHealth.frame(pcm)
     ring.write(pcm)
     if (isBusy()) lastBusyAt = ring.position
+    if (capturing.value) voiced += voicedWindows(pcm)
     if (capturing.value && ws?.readyState === WebSocket.OPEN) ws.send(encodeAudioFrame(pcm))
   }
 
@@ -436,6 +456,7 @@ export function useVoice() {
     ws.send(JSON.stringify({ type: 'audio_start' }))
     capturing.value = true
     awaitingFinal = false
+    voiced = 0
     const preRoll = ring.readSince(from)
     if (preRoll.length > 0) ws.send(encodeAudioFrame(preRoll))
     return true
@@ -451,6 +472,7 @@ export function useVoice() {
     if (!capturing.value) return
     capturing.value = false
     awaitingFinal = !cancel
+    isSending.value = !cancel
     if (cancel && liveTranscriptId !== null) {
       removeLogItem(liveTranscriptId)
       liveTranscriptId = null
@@ -464,6 +486,9 @@ export function useVoice() {
 
   /** Push-to-talk pressed. The first press opens the microphone if passive listening hasn't. */
   async function startTalking(): Promise<void> {
+    if (awaitingServerState) return
+    // shown at once: the microphone catches up, and the pre-roll keeps what was said meanwhile
+    isTalking.value = true
     if (capturing.value) {
       // pressed again inside the release tail: the same capture goes on, the tail no longer ends it
       if (releaseTailTimer !== null) {
@@ -472,39 +497,53 @@ export function useVoice() {
       }
       return
     }
-    if (awaitingServerState) return
     const gen = ++pressGen
     // taken now: whatever is said while the microphone is being seen to is kept
-    const from = ring.position - PRE_ROLL_SAMPLES
+    const pressedAt = ring.position
+    const from = pressedAt - PRE_ROLL_SAMPLES
     const wasPassive = isPassive.value
     if (micStream && micHealth.gone(micStream.getAudioTracks())) dropDeadMic()
-    if (!(await ensureMic())) return
+    if (!(await ensureMic())) {
+      isTalking.value = false
+      return
+    }
     void micCtx?.resume()
     // no frames lately: give a context that was only paused a moment before replacing the microphone
     if (micHealth.stalled()) {
       await new Promise((resolve) => setTimeout(resolve, 300))
       if (micHealth.stalled()) {
         dropDeadMic()
-        if (!(await ensureMic())) return
+        if (!(await ensureMic())) {
+          isTalking.value = false
+          return
+        }
       }
     }
     if (wasPassive && !vad) void startPassiveListening()
     // released while the microphone was opening
     if (gen !== pressGen) return
-    openCapture(from)
+    if (!openCapture(from)) {
+      isTalking.value = false
+      return
+    }
+    voiced = voicedWindows(ring.readSince(pressedAt - VOICE_LEAD_SAMPLES))
   }
 
   /**
    * Push-to-talk released; `discard` drops a press too short to mean anything. A real release keeps
-   * streaming for a moment first, so the last word isn't clipped.
+   * streaming for a moment first, so the last word isn't clipped, while the screen already moves on.
+   * A press in which nothing was said is dropped, so it never shows as being thought about.
    */
   function stopTalking(discard = false): void {
     pressGen++
+    isTalking.value = false
     if (discard || !capturing.value) {
       closeCapture(discard)
       return
     }
-    releaseTailTimer ??= setTimeout(() => closeCapture(false), RELEASE_TAIL_MS)
+    const heard = (): boolean => voiced >= VOICE_WINDOWS_NEEDED
+    isSending.value = heard()
+    releaseTailTimer ??= setTimeout(() => closeCapture(!heard()), RELEASE_TAIL_MS)
   }
 
   // ── Passive VAD + wake word ───────────────────────────────────────────────────
@@ -702,6 +741,7 @@ export function useVoice() {
     if (state.value !== 'IDLE') return false
     chatLog.value = []
     conversationId.value = null
+    conversationTitle.value = null
     setUrlConversation(null)
     syncConversation()
     return true
@@ -720,6 +760,7 @@ export function useVoice() {
         at: Date.parse(m.createdAt),
       }))
       conversationId.value = thread.conversation.id
+      conversationTitle.value = thread.conversation.title
       setUrlConversation(thread.conversation.id)
       syncConversation()
       return true
@@ -778,6 +819,9 @@ export function useVoice() {
     error,
     chatLog: readonly(chatLog),
     conversationId: readonly(conversationId),
+    conversationTitle: readonly(conversationTitle),
+    isTalking: readonly(isTalking),
+    isSending: readonly(isSending),
     newConversation,
     openConversation,
     forgetConversation,

@@ -113,7 +113,7 @@ function onKeyDown(e: KeyboardEvent): void {
 
 <template>
   <section ref="root" class="sheet" aria-label="All chats" @keydown="onKeyDown">
-    <div class="column">
+    <div class="pinned">
       <div class="heading">
         <h2 class="big">Chats</h2>
         <button type="button" class="pill" :disabled="disabled" @click="startNew"><Plus aria-hidden="true" />New chat</button>
@@ -122,6 +122,8 @@ function onKeyDown(e: KeyboardEvent): void {
         <Search aria-hidden="true" />
         <input ref="searchEl" v-model="query" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
       </label>
+    </div>
+    <div class="column">
       <p v-if="loadError" class="none" role="alert">{{ loadError }}</p>
       <p v-else-if="!loading && groups.length === 0" class="none">{{ query.trim() ? 'No chat matches that.' : 'No chats yet.' }}</p>
       <template v-for="[group, list] in groups" :key="group">

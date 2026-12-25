@@ -40,7 +40,7 @@ header.light,.dock.light{color:var(--light)}
 /* ---------- the exchange in big type ---------- */
 .over,.sheet{position:fixed;inset:0;color:var(--light)}
 .over{z-index:4;display:flex;flex-direction:column;gap:14px;padding:calc(var(--top) + 80px) var(--side) calc(var(--bottom) + 96px);background:var(--wash);opacity:0;visibility:hidden;transition:opacity .45s,visibility .45s}
-.over.on{opacity:1;visibility:visible}
+.over.on{opacity:1;visibility:visible;transition-duration:.15s}
 .over .top{display:flex;align-items:flex-start;gap:16px;min-height:28px}
 .q{flex:1;font-size:clamp(16px,2.2vw,22px);font-weight:600;line-height:1.3;color:#c9c4ba;text-wrap:balance}
 .ring{flex:none;width:28px;height:28px;rotate:-90deg;fill:none;stroke:currentColor;stroke-width:4;stroke-dasharray:88;animation:drain 10s linear forwards}
@@ -62,8 +62,11 @@ header.light,.dock.light{color:var(--light)}
 .tools [data-status=failed]{background:#a3343a59}
 
 /* ---------- panes ---------- */
-.sheet{z-index:6;padding:calc(var(--top) + 30dvh + 40px) calc(var(--side) - 12px) calc(var(--bottom) + 86px);background:linear-gradient(rgb(10 9 11/.46) 30%,rgb(10 9 11/.92) 46%);animation:fade .35s both}
-.column{height:100%;max-width:724px;margin:0 auto;overflow-y:auto;scrollbar-width:none;touch-action:pan-y;padding:40px 12px;--fade:linear-gradient(transparent,#000 36px,#000 calc(100% - 48px),transparent);-webkit-mask-image:var(--fade);mask-image:var(--fade)}
+.sheet{z-index:6;display:flex;flex-direction:column;padding:calc(var(--top) + 30dvh + 40px) calc(var(--side) - 12px) calc(var(--bottom) + 86px);background:linear-gradient(rgb(10 9 11/.46) 30%,rgb(10 9 11/.92) 46%);animation:fade .35s both}
+.pinned{flex:none;width:100%;max-width:724px;margin:0 auto;padding:0 12px}
+.title{font-size:clamp(28px,5.5vw,52px);line-height:1.05;margin-bottom:6px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.pinned .heading .big{margin-bottom:14px}
+.column{flex:1;min-height:0;width:100%;max-width:724px;margin:0 auto;overflow-y:auto;scrollbar-width:none;touch-action:pan-y;padding:20px 12px 40px;--fade:linear-gradient(transparent,#000 24px,#000 calc(100% - 48px),transparent);-webkit-mask-image:var(--fade);mask-image:var(--fade)}
 .big{font-size:clamp(40px,8vw,76px);font-weight:900;font-stretch:112%;line-height:1;letter-spacing:-.025em;margin-bottom:22px;overflow-wrap:break-word}
 .none{color:var(--dim);font-weight:600}
 .sheet article{padding:18px 0}
