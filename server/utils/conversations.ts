@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ConversationPage, ConversationSummary, ConversationThread, StoredMessage } from '~/shared/types'
+import type { ConversationPage, ConversationSummary, ConversationThread, StoredMessage, StoredTool } from '~/shared/types'
 import { CONVERSATION_ID_PATTERN, truncatePreview } from '~/shared/text'
 import { config } from './config'
 import { createLog } from './log'
@@ -103,11 +103,11 @@ export function createConversationStore(dir: string) {
       return enqueue(id, () => read(id))
     },
 
-    append(id: string, role: StoredMessage['role'], content: string): Promise<StoredMessage> {
+    append(id: string, role: StoredMessage['role'], content: string, tools: StoredTool[] = []): Promise<StoredMessage> {
       return enqueue(id, async () => {
         const thread = await read(id)
         if (!thread) throw new Error(`conversation ${id} does not exist`)
-        const message: StoredMessage = { id: randomUUID(), role, content, createdAt: new Date().toISOString() }
+        const message: StoredMessage = { id: randomUUID(), role, content, createdAt: new Date().toISOString(), ...(tools.length ? { tools } : {}) }
         await write({
           conversation: {
             ...thread.conversation,

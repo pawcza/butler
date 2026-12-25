@@ -71,6 +71,8 @@ const pane = ref<Pane | null>(null)
 const typing = ref(false)
 
 function show(next: Pane): void {
+  // going elsewhere is putting the answer away
+  closeOverlay()
   pane.value = pane.value === next ? null : next
   typing.value = false
 }
@@ -81,16 +83,11 @@ function closeAll(): void {
 
 /* ---------- the exchange in big type ---------- */
 
-/** How long it stays once Butler has finished. */
-const LINGER_MS = 10_000
 const busy = computed(() => activeState.value !== 'IDLE' || isStreaming.value || isSpeaking.value)
 const turns = computed(() => turnsOf(chatLog.value, busy.value))
 const overlay = ref(false)
-const counting = ref(false)
 /** The exchange that was on screen when the latest capture began: it is not what is being heard now. */
 const earlier = ref<string | null>(null)
-let entries = 0
-let leaving: ReturnType<typeof setTimeout> | undefined
 
 const current = computed(() => {
   const last = turns.value.at(-1) ?? null
@@ -98,27 +95,24 @@ const current = computed(() => {
   return last?.id === earlier.value ? null : last
 })
 
+// it stays until it is put away by hand
 function open(): void {
-  clearTimeout(leaving)
-  counting.value = false
   overlay.value = true
 }
 function dismiss(): void {
-  clearTimeout(leaving)
-  counting.value = false
   overlay.value = false
+}
+/** Asked for by hand. An answer still coming in cannot be put away: there is no way back to it. */
+function closeOverlay(): void {
+  if (!busy.value) dismiss()
 }
 
 watch(busy, (now) => {
   if (now) {
-    entries = chatLog.value.length
     open()
-  } else if (chatLog.value.length === entries) {
+  } else if (!current.value) {
     // nothing came of it, such as a press too short to send
     dismiss()
-  } else if (overlay.value) {
-    counting.value = true
-    leaving = setTimeout(dismiss, LINGER_MS)
   }
 })
 watch(listening, (now) => {
@@ -127,7 +121,6 @@ watch(listening, (now) => {
   closeAll()
   open()
 })
-onUnmounted(() => clearTimeout(leaving))
 
 /* ---------- notices ---------- */
 
@@ -165,7 +158,7 @@ const shape = computed<ShapeName | null>(() => {
 const high = computed(() => offline.value || !!problem.value || !!pane.value)
 const dark = computed(() => high.value || overlay.value)
 
-/* ---------- talking and cutting ---------- */
+/* ---------- talking ---------- */
 
 function beginSpeaking(): void {
   if (!isConnected.value) return
@@ -192,72 +185,19 @@ function onPressEnd(): void {
   stopTalking()
 }
 
-/*
- * Two gestures. Holding the shape still talks; dragging cuts, and a drag may start anywhere that is
- * not a control. Talking starts a moment late, so most drags show themselves first (the pre-roll keeps
- * what was said meanwhile), and a drag begun soon after still takes the capture back and cuts.
- */
-const HOLD_AFTER_MS = 120
-const LATE_DRAG_MS = 1200
-const SWIPE_PX = 10
-const LATE_SWIPE_PX = 40
-/** Where a press belongs to something else. */
-const CONTROLS = 'button, header, .dock, .over.on, .sheet, .notice, input, a'
-const scene = ref<{ cut: (ax: number, ay: number, bx: number, by: number) => void } | null>(null)
-
-interface Touching {
-  id: number
-  x: number
-  y: number
-  since: number
-  onShape: boolean
-  cutting: boolean
-  holding: ReturnType<typeof setTimeout> | undefined
-}
-let touch: Touching | null = null
+/* Holding the shape talks; a tap silences speech. */
+let holding: number | null = null
 
 function onDown(e: PointerEvent): void {
-  if (touch || e.button !== 0 || !(e.target instanceof Element) || e.target.closest(CONTROLS)) return
+  if (holding !== null || e.button !== 0) return
   e.preventDefault()
-  const onShape = e.target.closest('.stage') !== null
-  const next: Touching = { id: e.pointerId, x: e.clientX, y: e.clientY, since: Date.now(), onShape, cutting: false, holding: undefined }
-  if (onShape) next.holding = setTimeout(() => { next.holding = undefined; beginSpeaking() }, HOLD_AFTER_MS)
-  touch = next
-}
-
-function onMove(e: PointerEvent): void {
-  if (!touch || touch.id !== e.pointerId) return
-  if (!touch.cutting) {
-    const moved = Math.hypot(e.clientX - touch.x, e.clientY - touch.y)
-    const talking = touch.onShape && !touch.holding
-    if (moved < (talking ? LATE_SWIPE_PX : SWIPE_PX)) return
-    if (talking) {
-      // well into a sentence, a wandering finger is not a cut
-      if (Date.now() - touch.since > LATE_DRAG_MS) return
-      if (isRecording.value) {
-        isRecording.value = false
-        stopTalking(true)
-      }
-    }
-    clearTimeout(touch.holding)
-    touch.holding = undefined
-    touch.cutting = true
-  }
-  scene.value?.cut(touch.x, touch.y, e.clientX, e.clientY)
-  touch.x = e.clientX
-  touch.y = e.clientY
+  holding = e.pointerId
+  beginSpeaking()
 }
 
 function onUp(e: PointerEvent): void {
-  if (!touch || touch.id !== e.pointerId) return
-  const { cutting, holding, onShape } = touch
-  touch = null
-  if (cutting || !onShape) return
-  // a tap still silences speech, as a press does
-  if (holding) {
-    clearTimeout(holding)
-    if (e.type === 'pointerup') beginSpeaking()
-  }
+  if (holding !== e.pointerId) return
+  holding = null
   onPressEnd()
 }
 
@@ -265,7 +205,7 @@ function handleKeyDown(e: KeyboardEvent): void {
   if (e.code === 'Escape') {
     if (isSpeaking.value) stopSpeaking()
     else if (pane.value || typing.value) closeAll()
-    else dismiss()
+    else closeOverlay()
     return
   }
   if (e.target instanceof Element && e.target.closest('input, header, .sheet')) return
@@ -279,7 +219,7 @@ function handleKeyUp(e: KeyboardEvent): void {
   if (e.code === 'Space') onPressEnd()
 }
 
-const POINTER = [['pointerdown', onDown], ['pointermove', onMove], ['pointerup', onUp], ['pointercancel', onUp]] as const
+const POINTER = [['pointerup', onUp], ['pointercancel', onUp]] as const
 onMounted(() => {
   for (const [type, handler] of POINTER) window.addEventListener(type, handler)
   window.addEventListener('keydown', handleKeyDown)
@@ -296,6 +236,7 @@ function send(text: string): void {
 }
 
 function openChat(id: string): void {
+  if (id !== conversationId.value) dismiss()
   void openConversation(id)
   pane.value = 'history'
 }
@@ -317,10 +258,10 @@ const label = computed(() => {
 
 <template>
   <ClientOnly>
-    <FluidScene ref="scene" :state="activeState" :shape="shape" :level="volume" :stage="stageEl" @unsupported="unsupported = true" />
+    <FluidScene :state="activeState" :shape="shape" :level="volume" :stage="stageEl" @unsupported="unsupported = true" />
   </ClientOnly>
 
-  <div ref="stageEl" class="stage" :class="{ high }" @contextmenu.prevent />
+  <div ref="stageEl" class="stage" :class="{ high }" @pointerdown="onDown" @contextmenu.prevent />
   <p class="sr-only" aria-live="polite">{{ label }}</p>
   <p v-if="unsupported" class="unsupported">This browser cannot draw the fluid</p>
 
@@ -340,13 +281,17 @@ const label = computed(() => {
   <ClientOnly>
     <SpokenOverlay
       :visible="overlay && !pane && !offline && !problem" :turn="current" :listening="listening"
-      :speaking="isSpeaking || isStreaming" :speech="speechProgress" :counting="counting" @dismiss="dismiss"
+      :speaking="isSpeaking || isStreaming" :speech="speechProgress" :closable="!busy" @dismiss="closeOverlay"
     />
+    <!-- one for all panes: switching between them changes only what is on it -->
+    <div class="backdrop" :class="{ on: !!pane }" aria-hidden="true" />
     <HistoryPane v-if="pane === 'history'" :turns="turns" :title="conversationTitle ?? turns[0]?.question?.text ?? 'New chat'" />
     <ChatsPane
       v-if="pane === 'chats'" :active-id="conversationId" :disabled="!canInteract"
       @open="openChat" @new="startChat" @deleted="forgetConversation"
     />
+    <!-- outside the panes, so it stays put and its marker can travel from one to the other -->
+    <PaneTabs v-if="pane === 'history' || pane === 'chats'" :current="pane" @go="pane = $event" />
     <VolumePane v-if="pane === 'volume'" :volume="volume" @update:volume="setVolume" />
   </ClientOnly>
 
@@ -364,7 +309,7 @@ const label = computed(() => {
   <ActionDock
     :class="{ light: dark }" :typing="typing" :pane="!!pane" :listening="listening" :speaking="isSpeaking" :playing="isPlaying"
     :paused="isPaused" :working="isStreaming || activeState === 'THINKING'" :can-send="canInteract" :online="isConnected"
-    @press-start="closeAll(); beginSpeaking()" @press-end="onPressEnd" @send="send" @type="typing = true; dismiss()"
+    @press-start="closeAll(); beginSpeaking()" @press-end="onPressEnd" @send="send" @type="pane = null; typing = true; closeOverlay()"
     @close="closeAll" @pause="isPaused ? resumeSpeaking() : pauseSpeaking()" @stop="stopSpeaking()"
   />
 </template>

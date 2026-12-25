@@ -10,6 +10,7 @@ import { createLog } from './log'
 import { mcpToolbox } from './mcp'
 import type { SessionManager } from './session'
 import { createSpeechQueue, type SpeechQueue } from './speech-queue'
+import { createToolRecord } from './tool-record'
 import { pcmToWav, transcribe } from './stt'
 import { synthesize, voiceFor, type TtsOptions } from './tts'
 
@@ -172,8 +173,9 @@ export async function processCommand(
     return
   }
 
+  const tools = createToolRecord()
   const keep = (role: 'user' | 'assistant', content: string) =>
-    conversationStore.append(threadId, role, content).catch((err: unknown) => {
+    conversationStore.append(threadId, role, content, role === 'assistant' ? tools.list() : []).catch((err: unknown) => {
       log.warn(`failed to store ${role} turn: ${err instanceof Error ? err.message : err}`)
     })
   const userText = text.trim()
@@ -207,12 +209,14 @@ export async function processCommand(
       onBlockStart: (blockId, kind, meta) => {
         const evt: ServerEvent = { type: 'block_start', blockId, kind }
         if (meta.tool !== undefined) evt.tool = meta.tool
+        tools.start(blockId, kind, meta.tool)
         emit(evt)
       },
       onBlockDelta: (blockId, delta) => {
         emit({ type: 'block_delta', blockId, text: delta })
       },
       onBlockEnd: (blockId, full) => {
+        tools.end(blockId, full)
         emit({ type: 'block_end', blockId, text: full })
       },
       onSpeakChunk: (blockId, blockText) => {

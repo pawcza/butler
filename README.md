@@ -17,7 +17,7 @@ Built with Nuxt, Vue, TypeScript and WebGL2.
 
 - **A streaming voice pipeline:** the browser sends microphone audio over WebSocket. The server transcribes it, streams a model response and queues sentences for speech as they become available.
 - **Interruptible by design:** a new utterance can stop playback and cancel a response in progress, including a pending tool call. Text already received remains in the conversation.
-- **An animated interface:** a liquid shape changes with the assistant's state, and you can cut through it; the chat highlights an estimate of the words being spoken.
+- **An animated interface:** a comic-shaded liquid shape changes with the assistant's state, and you can herd its stray droplets into it until it bursts; the chat highlights an estimate of the words being spoken.
 - **Open integrations:** the model and optional speech services use OpenAI-compatible endpoints. MCP servers can supply tools over stdio or HTTP.
 - **Testable boundaries:** speech and transcription components accept injected engines, and the tests use a scripted OpenAI-compatible server and an MCP fixture instead of real model calls.
 

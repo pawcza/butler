@@ -5,6 +5,8 @@ export interface ToolCall {
   id: string
   name: string
   status: 'busy' | 'done' | 'failed'
+  /** What it returned, when that is known. */
+  output: string
 }
 
 export interface Turn {
@@ -28,10 +30,16 @@ export function turnsOf(log: readonly LogItem[], busy: boolean): Turn[] {
     }
     if (item.kind === 'user') turn.question = item
     else if (item.kind === 'message') turn.replies.push(item)
-    else if (item.kind === 'tool_call') turn.tools.push({ id: item.id, name: item.tool ?? 'tool', status: 'busy' })
+    else if (item.kind === 'tool_call') turn.tools.push({ id: item.id, name: item.tool ?? 'tool', status: 'busy', output: '' })
     else {
-      const call = turn.tools[turn.answered++]
-      if (call) call.status = item.text.startsWith('Error:') ? 'failed' : 'done'
+      // by id where the two share one: not every call gets a result, so order alone can miss
+      const stem = item.id.replace(/\.output$/, '')
+      const call = turn.tools.find((t) => t.id === `${stem}.call`) ?? turn.tools[turn.answered]
+      turn.answered++
+      if (call) {
+        call.status = item.text.startsWith('Error:') ? 'failed' : 'done'
+        call.output = item.text
+      }
     }
   }
   return turns.map(({ answered: _, ...turn }, i) => {

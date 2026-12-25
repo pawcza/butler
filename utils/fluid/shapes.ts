@@ -2,7 +2,7 @@
 
 export type Vec3 = [number, number, number]
 export type ShapeName = 'ring' | 'tetra' | 'cube' | 'gyro' | Extra
-type Extra = 'coil' | 'stack' | 'bars' | 'slab' | 'broken' | 'jack' | 'globe' | 'bulb' | 'grid' | 'glass' | 'knot'
+type Extra = 'coil' | 'stack' | 'bars' | 'slab' | 'broken' | 'jack' | 'globe' | 'bulb' | 'grid' | 'glass' | 'knot' | 'bob' | 'bowtie' | 'cup' | 'bell' | 'hat' | 'infinity' | 'wave' | 'atom'
 /** What the page can turn: the volume sets the height of the bars. */
 export const live = { level: 0.7 }
 /** A piece at rest: its two ends, the point its middle passes through, and its thickness. */
@@ -50,6 +50,76 @@ const along = (line: Line, j: number, n: number): Segment => [line(j / n), line(
 
 /** Each extra shape: where piece `i` lies, and how thick it is. */
 const EXTRA: Record<Extra, (i: number, t: number) => [Segment, number]> = {
+  // a bowler hat, drawn face on: a brim with curled ends, a band and a dome
+  hat: (i) => {
+    const brim: Line = (f) => { const x = -1.08 + 2.16 * f; return [x, -0.42 + 0.2 * Math.abs(x / 1.08) ** 6, 0] }
+    if (i < 9) return [along(brim, i, 9), 0.12]
+    if (i < 12) return [along(straight([-0.64, -0.12, 0], [0.64, -0.12, 0]), i - 9, 3), 0.09]
+    return [along((f) => {
+      const a = Math.PI * (1 - f)
+      return [0.66 * Math.cos(a), -0.4 + 0.98 * Math.sin(a) ** 0.85, 0]
+    }, i - 12, 12), 0.11]
+  },
+  // for ever
+  infinity: (i, t) => [along((f) => {
+    const u = f * TAU + t * 0.25
+    return [1.02 * Math.sin(u), 0.48 * Math.sin(2 * u), 0.28 * Math.cos(u)]
+  }, i, 24), 0.15],
+  // a ring with a wave running round it
+  wave: (i, t) => [along((f) => [0.82 * Math.cos(f * TAU), 0.2 * Math.sin(f * TAU * 4 + t * 2), 0.82 * Math.sin(f * TAU)], i, 24), 0.12],
+  // three orbits
+  atom: (i) => {
+    const turn = Math.floor(i / 8) * Math.PI / 3
+    return [along((f) => {
+      const x = 1 * Math.cos(f * TAU), y = 0.36 * Math.sin(f * TAU)
+      return [x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn), 0]
+    }, i % 8, 8), 0.075]
+  },
+  // a bow tie: a small knot and two wings
+  bowtie: (i) => {
+    if (i < 4) return [along((f) => [0.17 * Math.cos(f * TAU + 0.785), 0.2 * Math.sin(f * TAU + 0.785), 0], i, 4), 0.11]
+    const side = i < 14 ? -1 : 1, j = (i - 4) % 10
+    const inT: Vec3 = [side * 0.2, 0.13, 0], inB: Vec3 = [side * 0.2, -0.13, 0]
+    const outT: Vec3 = [side * 1, 0.56, 0], outB: Vec3 = [side * 1, -0.56, 0]
+    if (j < 3) return [along(straight(inT, outT), j, 3), 0.11]
+    if (j < 7) return [along((f) => [side * (1 - 0.14 * Math.sin(f * Math.PI)), 0.56 - 1.12 * f, 0], j - 3, 4), 0.11]
+    return [along(straight(outB, inB), j - 7, 3), 0.11]
+  },
+  // a cup of tea on its saucer, steaming
+  cup: (i, t) => {
+    if (i < 3) return [along(straight([-0.68, 0.14, 0], [0.5, 0.14, 0]), i, 3), 0.1]
+    if (i < 11) return [along((f) => {
+      const a = Math.PI * (1 + f)
+      return [-0.09 + 0.59 * Math.cos(a), 0.14 + 0.68 * Math.sin(a), 0]
+    }, i - 3, 8), 0.1]
+    if (i < 15) return [along((f) => { const a = 1.5 - f * 3; return [0.56 + 0.3 * Math.cos(a), -0.12 + 0.22 * Math.sin(a), 0] }, i - 11, 4), 0.08]
+    if (i < 18) return [along(straight([-0.84, -0.74, 0], [0.66, -0.74, 0]), i - 15, 3), 0.1]
+    const strand = i < 21 ? 0 : 1, x = strand ? 0.12 : -0.34
+    const steam: Line = (f) => [x + 0.11 * Math.sin(f * 5.5 - t * 2.4 + strand * 1.6), 0.45 + f * 0.62, 0]
+    return [along(steam, (i - 18) % 3, 3), 0.066]
+  },
+  // a service bell: dome, plate and a button that taps
+  bell: (i, t) => {
+    if (i < 6) return [along(straight([-0.98, -0.52, 0], [0.98, -0.52, 0]), i, 6), 0.12]
+    if (i < 8) return [along(straight([i === 6 ? -0.78 : 0.78, -0.26, 0], [i === 6 ? -0.78 : 0.78, -0.26, 0]), 0, 1), 0.1]
+    const tap = 0.1 * Math.max(0, Math.sin(t * 2.6)) ** 10
+    if (i < 20) return [along((f) => { const a = Math.PI * (1 - f); return [0.8 * Math.cos(a), -0.28 + 0.8 * Math.sin(a), 0] }, i - 8, 12), 0.11]
+    if (i < 21) return [along(straight([0, 0.52, 0], [0, 0.74 - tap, 0]), 0, 1), 0.08]
+    return [along(straight([-0.2, 0.78 - tap, 0], [0.2, 0.78 - tap, 0]), i - 21, 3), 0.1]
+  },
+  // Bob, traced from the drawing: a ring, a long hooked line and a dot
+  bob: (i) => {
+    if (i < 16) return [along(upright(0.98, 0), i, 16), 0.082]
+    if (i < 23) {
+      const path: Array<[number, number]> = [[0.11, 0.55], [0.13, 0.3], [0.145, 0.05], [0.16, -0.08], [0.15, -0.14], [0.11, -0.19], [0.05, -0.215]]
+      return [along((f) => {
+        const s = f * (path.length - 1), k = Math.min(path.length - 2, Math.floor(s))
+        const [ax, ay] = path[k]!, [bx, by] = path[k + 1]!
+        return [ax + (bx - ax) * (s - k), ay + (by - ay) * (s - k), 0]
+      }, i - 16, 7), 0.078]
+    }
+    return [along(straight([0.08, -0.49, 0], [0.08, -0.49, 0]), 0, 1), 0.1]
+  },
   // three.js's torus knot, wound once round and three times through
   knot: (i) => [along((f) => {
     const u = f * TAU, wide = 0.31 * (2 + Math.cos(3 * u))
@@ -68,11 +138,18 @@ const EXTRA: Record<Extra, (i: number, t: number) => [Segment, number]> = {
     const h = 0.12 + live.level * (0.55 + 0.35 * Math.sin(t * 2.4 + k * 1.1))
     return [along(straight([x, -h, 0], [x, h, 0]), i % 3, 3), 0.092]
   },
-  // typing: a key
+  // typing: a keyboard, as its icon draws one: a frame, two rows of keys and a space bar.
+  // Nothing is drawn thinner than the liquid allows, so the keys stand well apart.
   slab: (i) => {
-    const [a, b, m] = SEGMENTS.cube[i]!
-    const press = ([x, y, z]: Vec3): Vec3 => [x * 1.5, y * 0.45, z * 1.1]
-    return [[press(a), press(b), press(m)], 0.085]
+    const W = 1.08, H = 0.72
+    if (i < 3) return [along(straight([-W, H, 0], [W, H, 0]), i, 3), 0.105]
+    if (i < 6) return [along(straight([-W, -H, 0], [W, -H, 0]), i - 3, 3), 0.105]
+    if (i < 10) return [along(straight([i < 8 ? -W : W, -H, 0], [i < 8 ? -W : W, H, 0]), i % 2, 2), 0.105]
+    if (i < 18) {
+      const key: Vec3 = [((i - 10) % 4 - 1.5) * 0.46, i < 14 ? 0.3 : -0.06, 0]
+      return [along(straight(key, key), 0, 1), 0.105]
+    }
+    return [along(straight([-0.48, -0.41, 0], [0.48, -0.41, 0]), i - 18, 6), 0.105]
   },
   // offline: the ring, come apart
   broken: (i, t) => {
@@ -120,9 +197,12 @@ const EXTRA: Record<Extra, (i: number, t: number) => [Segment, number]> = {
 
 /** How each turns: spin (radians a second, 0 to sway instead) and the tilt towards you. */
 const POSE: Record<Extra, [number, number]> = {
-  coil: [0.8, 0.3], stack: [0.3, 0.45], bars: [0, 0.2], slab: [0.5, 0.7], broken: [0, 0.3],
-  jack: [0.6, 0.55], globe: [0.5, 0.35], bulb: [0.6, 0.2], grid: [0, 0.25], glass: [0.6, 0.25], knot: [0, 0.35],
+  coil: [0.8, 0.3], stack: [0.3, 0.45], bars: [0, 0.2], slab: [0, 0.18], broken: [0, 0.3],
+  jack: [0.6, 0.55], globe: [0.5, 0.35], bulb: [0.6, 0.2], grid: [0, 0.25], glass: [0.6, 0.25], knot: [0, 0.35], bob: [0, 0.1], bowtie: [0, 0.2], cup: [0, 0.16], bell: [0, 0.16], hat: [0, 0.16], infinity: [0, 0.35], wave: [0.35, 0.6], atom: [0, 0.2],
 }
+
+/** Shapes drawn face on, like icons. */
+const FLAT: ShapeName[] = ['slab', 'bob', 'cup', 'bell', 'hat']
 
 /** Where segment `i` of a shape is at time `t`, turning in space. */
 export function place(name: ShapeName, i: number, flip: boolean, t: number): Placed {
@@ -130,7 +210,8 @@ export function place(name: ShapeName, i: number, flip: boolean, t: number): Pla
   const yaw = spin ? t * 0.55 : name === 'tetra' ? t * 0.45 : Math.sin(t * 0.33) * 0.5
   const pitch = spin ? 0.55 : (name === 'ring' ? 0.6 : name === 'tetra' ? 0.22 : 0.18) + Math.sin(t * 0.27) * 0.1
   const pose = name in EXTRA ? POSE[name as Extra] : null
-  const y0 = pose ? (pose[0] ? t * pose[0] : Math.sin(t * 0.7) * 0.45) : yaw
+  // a drawing is only one seen face on: it barely sways
+  const y0 = pose ? (pose[0] ? t * pose[0] : Math.sin(t * 0.7) * (FLAT.includes(name) ? 0.18 : 0.45)) : yaw
   const p0 = pose ? pose[1] + Math.sin(t * 0.27) * 0.08 : pitch
   const c = Math.cos(y0), s = Math.sin(y0), C = Math.cos(p0), S = -Math.sin(p0), k = spin ? 1.1 : 1
   const turn = ([x, y, z]: Vec3): Vec3 => {

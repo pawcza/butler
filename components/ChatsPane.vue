@@ -58,11 +58,19 @@ const groups = computed(() => {
 onMounted(() => {
   // on a phone, focusing the search would throw the keyboard over the list
   if (matchMedia('(hover: hover)').matches) searchEl.value?.focus()
-  void load()
+  void load().then(showActive)
   $fetch<{ enabled: boolean; name: string | null }>('/api/me')
     .then((data) => { me.value = data })
     .catch(() => {})
 })
+
+/** Opens the list at the chat in use, fetching older pages if it is further back. */
+async function showActive(): Promise<void> {
+  if (!props.activeId) return
+  for (let page = 0; page < 10 && hasMore.value && !items.value.some((c) => c.id === props.activeId); page++) await load(true)
+  await nextTick()
+  root.value?.querySelector('.chat.current')?.scrollIntoView({ block: 'center' })
+}
 
 function startNew(): void {
   if (props.disabled) return
@@ -114,6 +122,7 @@ function onKeyDown(e: KeyboardEvent): void {
 <template>
   <section ref="root" class="sheet" aria-label="All chats" @keydown="onKeyDown">
     <div class="pinned">
+      <div class="tabs-room" />
       <div class="heading">
         <h2 class="big">Chats</h2>
         <button type="button" class="pill" :disabled="disabled" @click="startNew"><Plus aria-hidden="true" />New chat</button>

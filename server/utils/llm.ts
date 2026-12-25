@@ -303,7 +303,7 @@ export function createServerToolTracker(idPrefix: string, handlers: BlockHandler
   return {
     handle(data: unknown): void {
       if (typeof data !== 'object' || data === null) return
-      const { name, phase, label } = data as Record<string, unknown>
+      const { name, phase, label, result } = data as Record<string, unknown>
       if (typeof name !== 'string' || !name) return
       if (phase === 'start') {
         count += 1
@@ -313,7 +313,14 @@ export function createServerToolTracker(idPrefix: string, handlers: BlockHandler
         open.set(name, [...(open.get(name) ?? []), blockId])
       } else if (phase === 'end') {
         const blockId = open.get(name)?.shift()
-        if (blockId) handlers.onBlockEnd(blockId, '')
+        if (!blockId) return
+        handlers.onBlockEnd(blockId, '')
+        // a server may say what its tool returned
+        if (typeof result === 'string' && result) {
+          const output = blockId.replace(/\.call$/, '.output')
+          handlers.onBlockStart(output, 'tool_output', {})
+          handlers.onBlockEnd(output, result)
+        }
       }
     },
     /** The stream is over: whatever never got its `end` must stop spinning. */

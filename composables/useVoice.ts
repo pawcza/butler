@@ -1,7 +1,7 @@
 import { createLiveSocket, type LiveSocket } from '~/utils/live-socket'
 import { createMicHealth } from '~/utils/mic-health'
 import type { MicVAD } from '@ricky0123/vad-web'
-import type { BlockKind, ConversationThread, ServerEvent, SessionState } from '~/shared/types'
+import type { BlockKind, ConversationThread, ServerEvent, SessionState, StoredMessage } from '~/shared/types'
 import { MAX_JSON_FRAME_BYTES, PCM_SAMPLE_RATE, PRE_ROLL_RING_SECONDS, encodeAudioFrame } from '~/shared/audio'
 import { PcmRing, voicedWindows } from '~/utils/pcm'
 import { WAKE_WORD_ENABLED } from '~/utils/consts'
@@ -101,6 +101,17 @@ let serverState: SessionState = 'IDLE'
 // Module-level audio state — shared across composable re-invocations
 const audioEnergy = ref(0)
 const volume = ref(loadVolume())
+
+/** A stored turn as the log shows it: the tools it used, then what was said. */
+function logItemsOf(m: StoredMessage): LogItem[] {
+  const base = { streaming: false, at: Date.parse(m.createdAt) }
+  const tools = (m.tools ?? []).flatMap((tool, i): LogItem[] => {
+    const id = `${m.id}.${i}`
+    const call: LogItem = { ...base, id: `${id}.call`, kind: 'tool_call', tool: tool.name, text: '' }
+    return tool.output === undefined ? [call] : [call, { ...base, id: `${id}.output`, kind: 'tool_output', text: tool.output }]
+  })
+  return [...tools, { ...base, id: m.id, kind: m.role === 'user' ? 'user' : 'message', text: m.content }]
+}
 
 export function useVoice() {
   const state = ref<SessionState>('IDLE')
@@ -752,13 +763,7 @@ export function useVoice() {
     if (state.value !== 'IDLE') return false
     try {
       const thread = await $fetch<ConversationThread>(`/api/conversations/${encodeURIComponent(id)}`)
-      chatLog.value = thread.items.map((m) => ({
-        id: m.id,
-        kind: m.role === 'user' ? 'user' : 'message',
-        text: m.content,
-        streaming: false,
-        at: Date.parse(m.createdAt),
-      }))
+      chatLog.value = thread.items.flatMap(logItemsOf)
       conversationId.value = thread.conversation.id
       conversationTitle.value = thread.conversation.title
       setUrlConversation(thread.conversation.id)

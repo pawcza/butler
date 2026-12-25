@@ -19,12 +19,19 @@ export interface ConversationPage {
   hasMore: boolean
 }
 
-/** One stored turn — what was said and what butler answered. Tool calls are only shown live. */
+/** A tool Butler used while answering. `output` is what it returned, when whoever ran it said. */
+export interface StoredTool {
+  name: string
+  output?: string
+}
+
+/** One stored turn — what was said and what butler answered, with the tools the answer used. */
 export interface StoredMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
   createdAt: string
+  tools?: StoredTool[]
 }
 
 export interface ConversationThread {

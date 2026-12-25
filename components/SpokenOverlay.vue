@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { X } from 'lucide-vue-next'
 /* What was asked and answered, in big type over the shape. */
 import { renderInlineMarkdown, type TextMark } from '~/shared/text'
 import type { SpeechProgress } from '~/utils/speech-player'
@@ -12,8 +13,8 @@ const props = defineProps<{
   /** Speech is playing or on its way: words not reached yet stay faint. */
   speaking: boolean
   speech: SpeechProgress | null
-  /** It is over and will leave by itself. */
-  counting: boolean
+  /** It is over, so it can be put away. */
+  closable: boolean
 }>()
 
 const emit = defineEmits<{ dismiss: [] }>()
@@ -38,25 +39,8 @@ function words(id: string, text: string, live: boolean): string {
 const bodyEl = ref<HTMLElement | null>(null)
 const textEl = ref<HTMLElement | null>(null)
 
-/** The largest size at which the whole text fits; a very long one stops shrinking and scrolls. */
-function fit(): void {
-  const body = bodyEl.value, el = textEl.value
-  if (!body || !el) return
-  let low = 24, high = window.innerWidth < 600 ? 60 : 88
-  while (high - low > 1) {
-    const mid = (low + high) >> 1
-    el.style.fontSize = `${mid}px`
-    const tooWide = [...el.querySelectorAll<HTMLElement>('.w')].some((w) => w.offsetWidth > el.clientWidth)
-    if (el.offsetHeight <= (body.clientHeight - 72) * 0.98 && !tooWide) low = mid
-    else high = mid
-  }
-  el.style.fontSize = `${low}px`
-}
-
-const content = computed(() => (heard.value ? question.value : replies.value.map((r) => r.text).join('\n')))
-watch([content, () => props.visible], () => nextTick(fit))
-onMounted(() => window.addEventListener('resize', fit))
-onUnmounted(() => window.removeEventListener('resize', fit))
+// each exchange is read from its top
+watch(() => props.turn?.id, () => nextTick(() => bodyEl.value?.scrollTo({ top: 0 })))
 
 // a long answer follows the voice
 watch(() => props.speech?.word?.start, () => nextTick(() => {
@@ -75,7 +59,7 @@ function onClick(e: MouseEvent): void {
   <section class="over" :class="{ on: visible }" :inert="!visible" aria-live="polite" @click="onClick">
     <div class="top">
       <p class="q">{{ heard ? '' : question }}</p>
-      <svg v-if="counting && visible" class="ring" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" /></svg>
+      <button v-if="closable" type="button" class="shut" aria-label="Close (Escape)" @click.stop="emit('dismiss')"><X aria-hidden="true" /></button>
     </div>
     <ToolChips :tools="listening ? [] : turn?.tools ?? []" />
     <div ref="bodyEl" class="body">

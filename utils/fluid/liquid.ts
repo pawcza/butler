@@ -1,17 +1,16 @@
 /*
  * The liquid itself: a few thousand particles, each with a home on one of the shape's 24 pieces and a
- * spring that pulls it there. Cut ones vanish and grow back. No drawing happens here.
+ * spring that pulls it there. No drawing happens here.
  */
 import { PIECES, type Vec3 } from './shapes'
 
 export const COUNT = 4000
-/** Seconds a cut particle stays gone, and then takes to grow back. */
-const GONE = 0.7
-const GROW = 0.9
-/** Half the width of a cut, in shape units. */
-export const BLADE = 0.13
 /** Nothing is drawn thinner than this: thin tubes show every bump. */
 const THINNEST = 0.105
+/** How far a droplet's pull and push are felt, in shape units, and how strong each is. */
+const REACH = 0.36
+const PULL = 5.5
+const KICK = 0.7
 
 /** A piece of the shape: both ends, a point its middle passes through, and its thickness. */
 export interface Tube { p: Vec3; q: Vec3; mid: Vec3; r: number }
@@ -27,9 +26,7 @@ export class Liquid {
   /** The direction each drop is stretched in, its length being how much. */
   readonly axes = new Float32Array(COUNT * 3)
   private readonly speeds = new Float32Array(COUNT * 3)
-  /** Seconds until a cut particle is whole again. */
-  private readonly missing = new Float32Array(COUNT)
-  private readonly seeds: Array<{ piece: number; f: number; off: Vec3; stiff: number; size: number; wait: number }>
+  private readonly seeds: Array<{ piece: number; f: number; off: Vec3; stiff: number; size: number }>
 
   constructor(random: () => number = Math.random) {
     this.seeds = Array.from({ length: COUNT }, (_, i) => {
@@ -41,27 +38,9 @@ export class Liquid {
         off: [q * Math.cos(a) * r, q * Math.sin(a) * r, z * r],
         stiff: 40 + random() * 50,
         size: 0.75 + random() * 0.4,
-        wait: random() * 0.4,
       }
     })
     for (let i = 0; i < COUNT; i++) this.balls.set([(random() - 0.5) * 3, (random() - 0.5) * 3, 0, 0], i * 4)
-  }
-
-  /** How much of particle `i` there is: 0 just after a cut, 1 when whole. */
-  whole(i: number): number {
-    return smooth(1 - this.missing[i]! / GROW)
-  }
-
-  /** A blade dragged from a to b, in shape units: whatever it passes over disappears, at every depth. */
-  cut(ax: number, ay: number, bx: number, by: number): void {
-    const dx = bx - ax, dy = by - ay, length = dx * dx + dy * dy
-    for (let i = 0; i < COUNT; i++) {
-      const x = this.balls[i * 4]! - ax, y = this.balls[i * 4 + 1]! - ay
-      const f = length > 0 ? Math.max(0, Math.min(1, (x * dx + y * dy) / length)) : 0
-      if (Math.hypot(x - f * dx, y - f * dy) > BLADE) continue
-      this.missing[i] = GROW + GONE + this.seeds[i]!.wait
-      this.balls[i * 4 + 3] = 0
-    }
   }
 
   /** A nudge to every particle, so a change of state ripples through. */
@@ -72,7 +51,21 @@ export class Liquid {
     }
   }
 
-  step(dt: number, tubes: Tube[], fat = 1): void {
+  /** A push on the liquid round one point: what a droplet does as it breaks off or lands. */
+  poke(x: number, y: number, vx: number, vy: number): void {
+    for (let i = 0; i < COUNT; i++) {
+      const near = 1 - Math.hypot(this.balls[i * 4]! - x, this.balls[i * 4 + 1]! - y) / REACH
+      if (near <= 0) continue
+      this.speeds[i * 3]! += vx * near * near * KICK
+      this.speeds[i * 3 + 1]! += vy * near * near * KICK
+    }
+  }
+
+  /** `drops` are loose droplets as x, y, z, radius: the liquid leans out towards those close by. */
+  step(dt: number, tubes: Tube[], fat = 1, drops?: Float32Array): void {
+    const close: number[] = []
+    if (drops) for (let at = 0; at < drops.length; at += 4) if (drops[at + 3]! > 0) close.push(drops[at]!, drops[at + 1]!, drops[at + 3]!)
+    const goal = [0, 0, 0]
     for (let i = 0; i < COUNT; i++) {
       const seed = this.seeds[i]!
       const tube = tubes[seed.piece]!
@@ -83,9 +76,22 @@ export class Liquid {
       let tx = 0, ty = 0, tz = 0, fast = 0
       for (let k = 0; k < 3; k++) {
         const pull = mid[k]! - (p[k]! + q[k]!) / 2
-        const goal = p[k]! + (q[k]! - p[k]!) * f + pull * 4 * f * (1 - f) + seed.off[k]! * r * 0.22
+        goal[k] = p[k]! + (q[k]! - p[k]!) * f + pull * 4 * f * (1 - f) + seed.off[k]! * r * 0.22
+      }
+      // surface tension: what is near a droplet reaches for it, more for a bigger one
+      for (let n = 0; n < close.length; n += 3) {
+        const dx = close[n]! - goal[0]!, dy = close[n + 1]! - goal[1]!, away = dx * dx + dy * dy
+        const far = REACH + close[n + 2]!
+        if (away >= far * far) continue
+        const near = 1 - Math.sqrt(away) / far
+        const lean = Math.min(0.7, near * near * close[n + 2]! * PULL)
+        goal[0]! += dx * lean
+        goal[1]! += dy * lean
+      }
+      for (let k = 0; k < 3; k++) {
+        const pull = mid[k]! - (p[k]! + q[k]!) / 2
         const at = i * 4 + k
-        const speed = (this.speeds[i * 3 + k]! + (goal - this.balls[at]!) * seed.stiff * dt) * damp
+        const speed = (this.speeds[i * 3 + k]! + (goal[k]! - this.balls[at]!) * seed.stiff * dt) * damp
         this.speeds[i * 3 + k] = speed
         this.balls[at]! += speed * dt
         fast += speed * speed
@@ -108,8 +114,7 @@ export class Liquid {
       this.axes[i * 3] = tx * scale
       this.axes[i * 3 + 1] = ty * scale
       this.axes[i * 3 + 2] = tz * scale
-      this.missing[i] = Math.max(0, this.missing[i]! - dt)
-      this.balls[i * 4 + 3] = r * (0.86 + (seed.size - 0.75) * 0.07) * 0.83 * fat * this.whole(i)
+      this.balls[i * 4 + 3] = r * (0.86 + (seed.size - 0.75) * 0.07) * 0.83 * fat
     }
   }
 }

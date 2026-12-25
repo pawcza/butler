@@ -58,20 +58,23 @@ function onDown(e: PointerEvent): void {
       <button type="button" class="round" aria-label="Close keyboard" @click="emit('close')"><X aria-hidden="true" /></button>
     </template>
     <template v-else>
-      <button v-if="pane" key="close" type="button" class="round" aria-label="Close" @click="emit('close')"><X aria-hidden="true" /></button>
-      <button v-else-if="speaking && playing" key="pause" type="button" class="round" :aria-label="paused ? 'Resume speech' : 'Pause speech'" @click="emit('pause')">
-        <component :is="paused ? Play : Pause" aria-hidden="true" />
-      </button>
-      <button v-else-if="!speaking && !working && !listening" key="type" type="button" class="round" aria-label="Type instead" @click="emit('type')"><Keyboard aria-hidden="true" /></button>
+      <!-- always there, on the same side; what comes and goes sits on the other -->
+      <button key="type" type="button" class="round" aria-label="Type instead" @click="emit('type')"><Keyboard aria-hidden="true" /></button>
       <button
         key="talk" type="button" class="talk-button" :class="{ live: listening }" :disabled="!online"
         @pointerdown="onDown" @pointerup="emit('pressEnd')" @pointercancel="emit('pressEnd')" @contextmenu.prevent
       >
         <Mic aria-hidden="true" />{{ label }}
       </button>
-      <button v-if="speaking && !pane" key="stop" type="button" class="round" aria-label="Stop speaking (Escape)" @click="emit('stop')">
-        <Square fill="currentColor" aria-hidden="true" />
-      </button>
+      <button v-if="pane" key="close" type="button" class="round" aria-label="Close" @click="emit('close')"><X aria-hidden="true" /></button>
+      <template v-else-if="speaking">
+        <button v-if="playing" key="pause" type="button" class="round" :aria-label="paused ? 'Resume speech' : 'Pause speech'" @click="emit('pause')">
+          <component :is="paused ? Play : Pause" aria-hidden="true" />
+        </button>
+        <button key="stop" type="button" class="round" aria-label="Stop speaking (Escape)" @click="emit('stop')">
+          <Square fill="currentColor" aria-hidden="true" />
+        </button>
+      </template>
     </template>
   </div>
 </template>

@@ -1,6 +1,6 @@
 /*
  * Three passes make the liquid: particles write how near the surface is, that is smoothed into one
- * skin, and the skin is lit on a sheet of paper. A fourth, tiny copy of the outline throws the shadows.
+ * skin, and the skin is drawn on flat paper, comic style. A fourth, tiny copy of the outline throws the shadows.
  * Depth is stored from the shape's middle (the camera stands 5 away) so half precision is enough.
  */
 export const DROP_VERT = `
@@ -66,65 +66,62 @@ void main(){
 
 export const COMPOSE = `
 uniform sampler2D map, shade_; uniform vec2 texel, res, centre; uniform float perTexel, unit, slope;
-uniform vec3 ink, tint;
+uniform vec3 flat_;
 varying vec2 uvv;
-/* what the black liquid mirrors: a white softbox and strip, a warm lamp, a cool lamp, the paper below */
-vec3 studio(vec3 r){
-  vec3 c=mix(vec3(.012,.012,.016),vec3(.11,.11,.125),smoothstep(-.2,.9,r.y))*tint;
-  vec2 w=vec2(dot(r,normalize(vec3(.75,.1,.66))),dot(r,normalize(vec3(-.25,.92,-.3))));
-  c+=(1.-smoothstep(.2,.36,abs(w.x+.56)))*(1.-smoothstep(.22,.4,abs(w.y-.52)))*vec3(.9,.92,.95);
-  c+=(1.-smoothstep(.015,.07,abs(r.x-.78)))*smoothstep(-.6,.1,r.y)*(1.-smoothstep(.5,.85,r.y))*vec3(.66,.69,.74);
-  c+=smoothstep(.15,-.85,r.y)*vec3(.36,.34,.3);
-  vec3 warm=normalize(vec3(-.8,.25,.5)), cool=normalize(vec3(.62,-.5,.45));
-  c+=vec3(1.,.5,.18)*(smoothstep(.86,.98,dot(r,warm))*.95+pow(max(dot(r,warm),0.),4.)*.2);
-  c+=vec3(.2,.5,1.)*(smoothstep(.87,.98,dot(r,cool))*.95+pow(max(dot(r,cool),0.),4.)*.2);
-  return c;
-}
-vec3 lit(vec3 n){
-  float rough=length(fwidth(n))*30.;
-  vec3 refl=studio(reflect(vec3(0,0,-1),n));
-  float fres=.16+.84*pow(1.-max(n.z,0.),4.), rim=smoothstep(.04,.42,n.z);
-  return ink+refl*(.34+.66*fres)*rim
-    +pow(max(dot(reflect(vec3(0,0,-1),n),normalize(vec3(-.45,.6,.66))),0.),90./(1.+rough))*.9/(1.+rough*.6);
-}
-/* the sheet: lit from the upper left, with the lamps spilling on to it */
-vec3 paper(){
-  vec2 p=(uvv-.5)*res/res.y;
-  float side=.5*res.x/res.y;
-  vec3 c=vec3(.925,.91,.874);
-  c*=1.+.07*exp(-3.*length(p-vec2(-side,.35)))-.10*pow(length(uvv-.5)*1.3,2.2);
-  c=mix(c,c*vec3(1.06,.96,.86),.9*exp(-3.2*length(p-vec2(-side,.12))));
-  c=mix(c,c*vec3(.90,.95,1.07),.9*exp(-3.2*length(p-vec2(side,-.2))));
-  return c;
-}
+const vec3 LINE=vec3(.085,.07,.11);
 float thrown(vec2 at){ return texture2D(shade_,clamp(at,0.,1.)).r; }
-vec3 shadowed(vec3 c){
-  vec2 u=vec2(unit)/res;
-  /* on the sheet behind, down and right of the key light */
-  float wall=thrown(uvv+vec2(-.16,.22)*u);
-  /* on the floor below: the outline laid flat */
-  float lay=(uvv.y-(centre.y-1.34*u.y))/.2;
-  float ground=thrown(vec2(centre.x+(uvv.x-centre.x)*.94,centre.y+lay))*(1.-smoothstep(.7,1.5,abs(lay)/u.y*.5));
-  c*=mix(vec3(1),vec3(.66,.64,.68),min(wall*.75,1.));
-  c*=mix(vec3(1),vec3(.50,.47,.47),min(ground*1.1,1.));
-  return c;
-}
 float at(vec2 o){vec4 t=texture2D(map,uvv+o*texel); return t.b>.01?t.r/t.b:99.;}
 /* the slope from whichever neighbours belong to this surface: a tube behind must not tilt the one in front */
-float slant(vec2 o,float c){
-  float f=at(o), k=at(-o);
+float slantAt(vec2 m,vec2 o,float c){
+  float f=at(m+o), k=at(m-o);
   bool ahead=f<50.&&abs(f-c)<.22, behind=k<50.&&abs(k-c)<.22;
   if(ahead&&behind) return abs(f-c)>3.*abs(c-k)+.02?c-k:abs(c-k)>3.*abs(f-c)+.02?f-c:(f-k)*.5;
   return ahead?f-c:behind?c-k:0.;
 }
+/* a band's edge, one pixel soft */
+float band(float edge,float v){ float w=fwidth(v)*.8+.004; return smoothstep(edge-w,edge+w,v); }
+/* flat bands of one colour, printed dots thickening into the shade, one hard glint */
+vec3 comic(vec3 n){
+  float l=dot(n,normalize(vec3(-.5,.62,.6))), back=dot(n,normalize(vec3(.62,-.6,.3)));
+  vec3 c=mix(flat_*vec3(.66,.58,.72),flat_,band(.28,l));
+  c=mix(c,mix(flat_,vec3(1.,.97,.9),.42),band(.78,l));
+  c=mix(c,mix(flat_,vec3(1),.3),band(.72,back));
+  c=mix(c,vec3(1.,.985,.95),band(.955,l));
+  vec2 cell=fract(mat2(.707,-.707,.707,.707)*gl_FragCoord.xy/9.)-.5;
+  float shade=clamp((.55-l)*1.1,0.,1.);
+  return mix(c,LINE,(1.-band(shade*.56,length(cell)))*step(.02,shade)*.7);
+}
 void main(){
-  vec3 sheet=paper();
-  vec3 col=shadowed(sheet);
+  /* flat paper in the state's colour, with hard shadows */
+  vec3 ground=mix(vec3(.955,.915,.83),flat_,.14);
+  vec2 u=vec2(unit)/res;
+  float wall=band(.42,thrown(uvv+vec2(-.14,.19)*u));
+  float lay=(uvv.y-(centre.y-1.34*u.y))/.2;
+  float floor_=band(.3,thrown(vec2(centre.x+(uvv.x-centre.x)*.94,centre.y+lay))*(1.-smoothstep(.7,1.5,abs(lay)/u.y*.5)));
+  vec3 col=mix(ground,ground*vec3(.84,.77,.8),max(wall,floor_));
+  /* an inked outline round the liquid and where tubes cross */
   vec4 t=texture2D(map,uvv);
   float d=t.b>.01?t.r/t.b:99., cover=smoothstep(.38,.62,t.g);
+  float wide=.021/perTexel+2.2, around=t.g, step_=0.;
+  for(int i=0;i<12;i++){
+    float a=float(i)*.5236;
+    vec4 s=texture2D(map,uvv+vec2(cos(a),sin(a))*texel*wide);
+    around=max(around,s.g);
+    if(s.b>.01&&d<50.) step_=max(step_,d-s.r/s.b);
+  }
+  col=mix(col,LINE,smoothstep(.38,.62,around));
   if(cover>0.&&d<50.){
-    vec3 n=normalize(vec3(slant(vec2(slope,0),d)/(slope*perTexel),slant(vec2(0,slope),d)/(slope*perTexel),1.));
-    col=mix(col,lit(n),cover);
+    /* flat bands show every ripple, so the slope is averaged over five places */
+    float k=slope*2.;
+    vec2 sum=vec2(slantAt(vec2(0),vec2(k,0),d),slantAt(vec2(0),vec2(0,k),d));
+    float held=1.;
+    for(int i=0;i<4;i++){
+      vec2 o=vec2(i<2?1.:-1.,mod(float(i),2.)<.5?1.:-1.)*slope*.9;
+      float near_=at(o);
+      if(near_<50.&&abs(near_-d)<.12){ sum+=vec2(slantAt(o,vec2(k,0),near_),slantAt(o,vec2(0,k),near_)); held+=1.; }
+    }
+    col=mix(col,comic(normalize(vec3(sum/(held*k*perTexel),1.))),cover);
+    col=mix(col,LINE,smoothstep(.16,.24,step_)*cover);
   }
   gl_FragColor=vec4(col,1.);
 }`

@@ -21,3 +21,12 @@ export function chatStamp(date: Date, now: Date = new Date()): string {
   if (group === 'Today' || group === 'Yesterday') return clock.format(date)
   return group === 'This week' ? weekday.format(date) : short.format(date)
 }
+
+const dated = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+
+/** When a message was said, day and time: "Today 14:14", "Yesterday 19:40", "3 Dec 08:12". */
+export function messageStamp(date: Date, now: Date = new Date()): string {
+  const ago = day(now) - day(date)
+  const on = ago <= 0 ? 'Today' : ago === 1 ? 'Yesterday' : date.getFullYear() === now.getFullYear() ? short.format(date) : dated.format(date)
+  return `${on} ${timeOfDay(date)}`
+}

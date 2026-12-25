@@ -7,16 +7,32 @@ import {
 import { COUNT, Liquid, type Tube } from './liquid'
 import { Pieces } from './pieces'
 import { COMPOSE, DROP_FRAG, DROP_VERT, MELT, PASS_VERT, SHRINK, SOFTEN } from './shader'
+import { DROPS, FULL, Swarm } from './swarm'
 import { PIECES, type ShapeName, type Vec3 } from './shapes'
 import type { FluidState } from './state'
 import { MOBILE_QUERY } from '../consts'
 
 /** Each state has a shape and an ink. */
-export const LOOK: Record<FluidState, { shape: ShapeName; ink: Vec3; tint: Vec3 }> = {
-  IDLE: { shape: 'knot', ink: [0.016, 0.016, 0.02], tint: [1, 1, 1] },
-  LISTENING: { shape: 'tetra', ink: [0.02, 0.05, 0.12], tint: [0.8, 0.95, 1.35] },
-  THINKING: { shape: 'cube', ink: [0.09, 0.055, 0.022], tint: [1.3, 1.1, 0.75] },
-  SPEAKING: { shape: 'gyro', ink: [0.1, 0.022, 0.026], tint: [1.35, 0.85, 0.8] },
+type Look = { shape: ShapeName; colour: Vec3 }
+
+/** The faces of being ready: the next one is taken each time butler comes back to it. */
+export const READY: Look[] = [
+  { shape: 'bob', colour: [0.86, 0.62, 0.36] },
+  { shape: 'knot', colour: [1, 0.45, 0.32] },
+  { shape: 'bowtie', colour: [0.93, 0.27, 0.34] },
+  { shape: 'cup', colour: [0.36, 0.66, 0.98] },
+  { shape: 'bell', colour: [1, 0.6, 0.14] },
+  { shape: 'infinity', colour: [0.55, 0.78, 0.26] },
+  { shape: 'hat', colour: [0.58, 0.47, 0.95] },
+  { shape: 'wave', colour: [0.3, 0.48, 0.95] },
+  { shape: 'atom', colour: [0.8, 0.46, 0.88] },
+]
+
+/** The shape and the one colour of each busy state. */
+const BUSY: Record<Exclude<FluidState, 'IDLE'>, Look> = {
+  LISTENING: { shape: 'tetra', colour: [0.15, 0.74, 0.66] },
+  THINKING: { shape: 'cube', colour: [1, 0.72, 0.18] },
+  SPEAKING: { shape: 'gyro', colour: [0.95, 0.43, 0.66] },
 }
 
 export interface FluidLayout {
@@ -29,11 +45,11 @@ export interface Fluid {
   /** Takes this shape in place of the state's own; null gives it back. */
   form: (shape: ShapeName | null) => void
   splash: (force: number) => void
-  /** Cuts from one point of the window to another, in CSS pixels. */
-  cut: (ax: number, ay: number, bx: number, by: number) => void
   /** Frames delivered over the last two seconds and the longest wait among them. */
   stats: () => string
   dispose: () => void
+  /** Where the cursor or finger is on the page, or null once it has gone: droplets flee it. */
+  scare: (at: [number, number] | null) => void
 }
 
 /** How far apart the surface is read for lighting, and how far it is smoothed, in CSS pixels. */
@@ -41,7 +57,7 @@ const SLOPE = 4
 const REACH = 1.8
 
 /** Returns null when the browser cannot draw it. */
-export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout | null): Fluid | null {
+export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout | null, onCount: (n: number) => void = () => {}): Fluid | null {
   let renderer: WebGLRenderer
   try {
     renderer = new WebGLRenderer({ canvas, antialias: false, alpha: false })
@@ -63,7 +79,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
 
   const liquid = new Liquid()
   const pieces = new Pieces(calm)
-  pieces.reform(LOOK.IDLE.shape)
+  pieces.reform(READY[0]!.shape)
 
   const quad = new PlaneGeometry(2, 2)
   const geometry = new InstancedBufferGeometry()
@@ -79,6 +95,20 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   drops.frustumCulled = false
   const world = new Scene()
   world.add(drops)
+
+  // the loose droplets, drawn into the same skin so they merge with the shape
+  const swarm = new Swarm(Math.random, calm)
+  const loose = new InstancedBufferGeometry()
+  loose.index = quad.index
+  loose.setAttribute('position', quad.getAttribute('position'))
+  const looseBalls = new InstancedBufferAttribute(swarm.balls, 4)
+  const looseAxes = new InstancedBufferAttribute(swarm.axes, 3)
+  loose.setAttribute('ball', looseBalls)
+  loose.setAttribute('axis', looseAxes)
+  loose.instanceCount = DROPS
+  const strays = new Mesh(loose, dropMaterial)
+  strays.frustumCulled = false
+  world.add(strays)
 
   const full = new PlaneGeometry(2, 2)
   const materials: ShaderMaterial[] = [dropMaterial]
@@ -99,7 +129,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const compose = pass(COMPOSE, {
     map: { value: null as unknown }, shade_: { value: null as unknown }, texel: { value: new Vector2() }, res: { value: new Vector2() },
     centre: { value: new Vector2() }, perTexel: { value: 1 }, unit: { value: 1 }, slope: { value: SLOPE },
-    ink: { value: new Vector3(...LOOK.IDLE.ink) }, tint: { value: new Vector3(...LOOK.IDLE.tint) },
+    flat_: { value: new Vector3(...READY[0]!.colour) },
   })
 
   const fine = has('EXT_color_buffer_float') && has('OES_texture_float_linear')
@@ -110,7 +140,14 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const shadowSpare = new WebGLRenderTarget(2, 2, { depthBuffer: false })
 
   let state: FluidState = 'IDLE'
+  let ready = 0
+  const look = () => state === 'IDLE' ? READY[ready % READY.length]! : BUSY[state]
   let asked: ShapeName | null = null
+  let feared: [number, number] | null = null
+  /** How swollen the shape is with what it has swallowed: 0 to 1, on a spring so it wobbles. */
+  let swell = 0
+  let swelling = 0
+  let counted = 0
   let energy = 0
   let time = 0
   let last = performance.now()
@@ -119,6 +156,12 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   const gaps: number[] = []
   const tubes: Tube[] = Array.from({ length: PIECES }, () => ({ p: [0, 0, 0], q: [0, 0, 0], mid: [0, 0, 0], r: 0.15 }))
   const view = { width: 1, height: 1, cx: 0, cy: 0, unit: 1 }
+
+  // droplets leave from, and return to, a particle of the shape
+  const surface = (n: number): [number, number, number] => {
+    const at = (n % COUNT) * 4
+    return [liquid.balls[at]!, liquid.balls[at + 1]!, liquid.balls[at + 2]!]
+  }
 
   function frame(now: number): void {
     request = requestAnimationFrame(frame)
@@ -168,20 +211,38 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
 
     // small steps keep the springs steady when a frame is late
     for (let n = 0; n < 3; n++) pieces.flow(dt / 3, time)
+    // a full shape shivers before it goes
+    swelling = (swelling + ((asked ? 0 : swarm.count / FULL) - swell) * 90 * dt) * Math.exp(-7 * dt)
+    swell += swelling * dt
+    // as big as the page has room for when full
+    const most = Math.max(1.3, Math.min(1.8, Math.min(W, H) / 2 / unit / 1.05))
+    const size_ = 1 + swell * (most - 1) + (swarm.count > FULL - 6 && !asked ? Math.sin(time * 38) * 0.012 : 0)
     pieces.list.forEach((piece, i) => {
       const tube = tubes[i]!
-      tube.p = piece.p[0]
-      tube.q = piece.p[1]
-      tube.mid = piece.p[2]
-      tube.r = piece.r
+      const grown = (v: [number, number, number]): [number, number, number] => [v[0] * size_, v[1] * size_, v[2] * size_]
+      tube.p = grown(piece.p[0])
+      tube.q = grown(piece.p[1])
+      tube.mid = grown(piece.p[2])
+      tube.r = piece.r * (1 + swell * 0.9)
     })
     energy = towards(energy, calm ? 0
       : state === 'LISTENING' ? Math.abs(Math.sin(time * 3.3) * Math.sin(time * 1.4))
         : state === 'SPEAKING' ? Math.abs(Math.sin(time * 5.1) * Math.sin(time * 2.2)) * 0.7
           : 0, 11)
-    liquid.step(dt, tubes, 1 + energy * 0.13)
+    // the droplets of the last frame shape the liquid of this one
+    for (const hit of swarm.hits) liquid.poke(...hit)
+    liquid.step(dt, tubes, 1 + energy * 0.13, swarm.balls)
     balls.needsUpdate = true
     axes.needsUpdate = true
+    swarm.threat = feared && [(feared[0] - view.cx) / unit, (H - feared[1] - view.cy) / unit]
+    swarm.step(dt, time, state, {
+      left: view.cx / unit, right: (W - view.cx) / unit,
+      bottom: view.cy / unit, top: (H - view.cy) / unit,
+    }, surface, asked !== null, size_)
+    if (swarm.burst) liquid.splash(3.2)
+    if (swarm.count !== counted) onCount(counted = swarm.count)
+    looseBalls.needsUpdate = true
+    looseAxes.needsUpdate = true
 
     renderer.setClearColor(0x000000, 0)
     renderer.setRenderTarget(near)
@@ -204,10 +265,8 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     soften.u.step_.value.set(0, 1.4 / shadow.height)
     run(soften, shadow)
 
-    const look = LOOK[state]
-    const ink = compose.u.ink.value, tint = compose.u.tint.value
-    ink.set(towards(ink.x, look.ink[0], 3.5), towards(ink.y, look.ink[1], 3.5), towards(ink.z, look.ink[2], 3.5))
-    tint.set(towards(tint.x, look.tint[0], 4), towards(tint.y, look.tint[1], 4), towards(tint.z, look.tint[2], 4))
+    const goal = look().colour, colour = compose.u.flat_.value
+    colour.set(towards(colour.x, goal[0], 4), towards(colour.y, goal[1], 4), towards(colour.z, goal[2], 4))
     compose.u.map.value = near.texture
     compose.u.shade_.value = shadow.texture
     compose.u.centre.value.set(view.cx / W, view.cy / H)
@@ -217,20 +276,20 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
   }
   request = requestAnimationFrame(frame)
 
-  const toShape = (x: number, y: number): [number, number] => [(x - view.cx) / view.unit, (view.height - y - view.cy) / view.unit]
-
   return {
     setState(next) {
       if (next === state) return
+      // leaving: the next face is waiting when it comes back
+      if (state === 'IDLE') ready++
       state = next
-      pieces.reform(asked ?? LOOK[state].shape)
+      pieces.reform(asked ?? look().shape)
     },
     form(shape) {
       asked = shape
-      pieces.reform(asked ?? LOOK[state].shape)
+      pieces.reform(asked ?? look().shape)
     },
     splash: (force) => liquid.splash(force),
-    cut: (ax, ay, bx, by) => liquid.cut(...toShape(ax, ay), ...toShape(bx, by)),
+    scare: (at) => { feared = at },
     stats() {
       let span = 0, n = 0
       for (let i = gaps.length - 1; i >= 0 && span < 2000; i--, n++) span += gaps[i]!
@@ -240,7 +299,7 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
       cancelAnimationFrame(request)
       for (const target of [near, spare, shadow, shadowSpare]) target.dispose()
       for (const material of materials) material.dispose()
-      for (const shape of [geometry, quad, full]) shape.dispose()
+      for (const shape of [geometry, loose, quad, full]) shape.dispose()
       renderer.dispose()
     },
   }

@@ -100,7 +100,7 @@ export const streamAgUiTurn: TurnStreamer = async (messages, tools, handlers, op
         break
       }
       case 'TOOL_CALL_RESULT':
-        if (id && serverCalls.has(id)) serverTools.handle({ name: id, phase: 'end' })
+        if (id && serverCalls.has(id)) serverTools.handle({ name: id, phase: 'end', result: (event as { content?: unknown }).content })
         break
       case 'CUSTOM':
         // a persona server withdrew what it had said and starts over
