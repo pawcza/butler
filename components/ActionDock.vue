@@ -2,6 +2,7 @@
 /* The controls at the bottom change with what Butler is doing. The talk button itself never leaves
    while it is held: swapping it would lose the release. */
 import { ArrowUp, Keyboard, Mic, Pause, Play, Square, X } from 'lucide-vue-next'
+import { keyFor, strike } from '~/utils/fluid/keys'
 
 const props = defineProps<{
   typing: boolean
@@ -31,6 +32,12 @@ const draft = ref('')
 const inputEl = ref<HTMLInputElement | null>(null)
 watch(() => props.typing, (typing) => { if (typing) void nextTick(() => inputEl.value?.focus()) })
 
+/* read from what changed rather than from key presses: a phone's keyboard does not name its keys */
+function typed(e: Event): void {
+  const { inputType, data } = e as InputEvent
+  strike(keyFor(inputType?.startsWith('delete') ? null : data ?? draft.value))
+}
+
 function submit(): void {
   const text = draft.value.trim()
   if (!text || !props.canSend) return
@@ -52,7 +59,7 @@ function onDown(e: PointerEvent): void {
   <div class="dock">
     <template v-if="typing">
       <form class="type" @submit.prevent="submit">
-        <input ref="inputEl" v-model="draft" placeholder="Type to Butler" aria-label="Message" autocomplete="off" enterkeyhint="send">
+        <input ref="inputEl" v-model="draft" @input="typed" placeholder="Type to Butler" aria-label="Message" autocomplete="off" enterkeyhint="send">
         <button class="send" aria-label="Send" :disabled="!canSend || !draft.trim()"><ArrowUp aria-hidden="true" /></button>
       </form>
       <button type="button" class="round" aria-label="Close keyboard" @click="emit('close')"><X aria-hidden="true" /></button>

@@ -95,10 +95,20 @@ void main(){
   /* flat paper in the state's colour, with hard shadows */
   vec3 ground=mix(vec3(.955,.915,.83),flat_,.14);
   vec2 u=vec2(unit)/res;
-  float wall=band(.42,thrown(uvv+vec2(-.14,.19)*u));
-  float lay=(uvv.y-(centre.y-1.34*u.y))/.2;
-  float floor_=band(.3,thrown(vec2(centre.x+(uvv.x-centre.x)*.94,centre.y+lay))*(1.-smoothstep(.7,1.5,abs(lay)/u.y*.5)));
-  vec3 col=mix(ground,ground*vec3(.84,.77,.8),max(wall,floor_));
+  /* a room: a wall behind, a floor in front of it, and a hard break where they meet */
+  float line_=centre.y*res.y-unit*.62, above=uvv.y*res.y-line_;
+  float low=1.-smoothstep(-.6,.6,above);
+  ground*=mix(vec3(1.),vec3(.885,.855,.85),low);
+  /* one light from the upper left, so one shadow: straight down the wall, then bent along the floor.
+     Below the break it reads the shape upwards from the same place, sheared and squashed, so the two
+     halves meet at the line. */
+  vec2 from=uvv+vec2(-.3,.4)*u;
+  if(above<0.){
+    float down=-above/res.y;
+    from=vec2(uvv.x-.3*u.x-down*res.y/res.x*.85, (line_/res.y)+.4*u.y-down*1.15);
+  }
+  float cast_=band(.42,thrown(from))*step(0.,from.y);
+  vec3 col=mix(ground,ground*vec3(.83,.76,.8),cast_);
   /* an inked outline round the liquid and where tubes cross */
   vec4 t=texture2D(map,uvv);
   float d=t.b>.01?t.r/t.b:99., cover=smoothstep(.38,.62,t.g);

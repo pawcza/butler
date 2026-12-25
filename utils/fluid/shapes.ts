@@ -1,3 +1,5 @@
+import { SPACE, down } from './keys'
+
 /* Every shape is the same 24 pieces of liquid tube, so any shape can flow into any other. */
 
 export type Vec3 = [number, number, number]
@@ -145,11 +147,14 @@ const EXTRA: Record<Extra, (i: number, t: number) => [Segment, number]> = {
     if (i < 3) return [along(straight([-W, H, 0], [W, H, 0]), i, 3), 0.105]
     if (i < 6) return [along(straight([-W, -H, 0], [W, -H, 0]), i - 3, 3), 0.105]
     if (i < 10) return [along(straight([i < 8 ? -W : W, -H, 0], [i < 8 ? -W : W, H, 0]), i % 2, 2), 0.105]
+    // a key struck sinks and swells
     if (i < 18) {
-      const key: Vec3 = [((i - 10) % 4 - 1.5) * 0.46, i < 14 ? 0.3 : -0.06, 0]
-      return [along(straight(key, key), 0, 1), 0.105]
+      const v = down[i - 10]!
+      const key: Vec3 = [((i - 10) % 4 - 1.5) * 0.46, (i < 14 ? 0.3 : -0.06) - 0.1 * v, 0]
+      return [along(straight(key, key), 0, 1), 0.105 * (1 + 0.7 * v)]
     }
-    return [along(straight([-0.48, -0.41, 0], [0.48, -0.41, 0]), i - 18, 6), 0.105]
+    const v = down[SPACE]!, y = -0.41 - 0.04 * v
+    return [along(straight([-0.48, y, 0], [0.48, y, 0]), i - 18, 6), 0.105 * (1 + 0.3 * v)]
   },
   // offline: the ring, come apart
   broken: (i, t) => {

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createConversationStore } from '../server/utils/conversations'
-import { detectLanguage, matchWakeWord } from '../shared/text'
+import { detectLanguage, matchWakeWord, speechLanguage } from '../shared/text'
 
 describe('conversation store', () => {
   let dir: string
@@ -120,6 +120,20 @@ describe('matchWakeWord', () => {
   it('is empty when the wake word is said alone, and null when it is not said', () => {
     expect(matchWakeWord('Butler.', 'butler')).toBe('')
     expect(matchWakeWord('good morning', 'butler')).toBeNull()
+  })
+})
+
+describe('speechLanguage', () => {
+  it('reads a reply with no sign of its own in the language of the conversation', () => {
+    expect(speechLanguage('Tak, mordo.', ['Znów powiedz tak.'], ['pl'])).toBe('pl')
+    expect(speechLanguage('Kahoot.', ['Jak się nazywa ta gra?'], ['pl'])).toBe('pl')
+    expect(speechLanguage('Kahoot.', ['Kahoot?', 'Jaka to gra, powiedz.'], ['pl'])).toBe('pl')
+    expect(speechLanguage('Chodzi ci o Kahoot, ewentualnie Mentimeter albo Slido,', [], ['pl'])).toBe('pl')
+  })
+
+  it('switches to English as soon as English is heard', () => {
+    expect(speechLanguage('Yes, sir.', ['Zgaś światło.'], ['pl'])).toBeNull()
+    expect(speechLanguage('Kahoot.', ['What is the game called?', 'Zgaś światło.'], ['pl'])).toBeNull()
   })
 })
 

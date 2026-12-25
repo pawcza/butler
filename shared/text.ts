@@ -31,26 +31,48 @@ export function matchWakeWord(heard: string, wakeWord: string): string | null {
 /** Letters and common words that mark a language. Words that also exist in English are left out. */
 const LANGUAGE_MARKERS: Record<string, { letters: RegExp; words: ReadonlySet<string> }> = {
   pl: {
-    letters: /[ąćęłńśźż]/i,
+    letters: /[ąćęłńóśźż]/i,
     words: new Set([
       'jest', 'jestem', 'nie', 'tak', 'czy', 'jak', 'oraz', 'albo', 'dla', 'przez', 'przy', 'pani',
       'panie', 'prosze', 'dobrze', 'oczywiscie', 'teraz', 'tylko', 'bardzo', 'jeszcze', 'tego', 'tym',
       'tej', 'kto', 'gdzie', 'kiedy', 'ile', 'masz', 'sie', 'juz', 'moze', 'mozna', 'bedzie', 'bylo',
+      'co', 'ci', 'na', 'bo', 'za', 'chodzi', 'mordo', 'powiedz', 'jaka', 'jaki',
     ]),
   },
 }
+
+/** Words that only English has, of those a short reply is likely to hold. */
+const ENGLISH_WORDS = new Set([
+  'the', 'is', 'are', 'you', 'your', 'it', 'and', 'of', 'what', 'this', 'that', 'have', 'with', 'for',
+  'how', 'can', 'yes', 'sir', 'please', 'done',
+])
+
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/\p{L}+/gu) ?? []
 
 /**
  * Which of `candidates` the text is written in, or null when none stands out. A marker letter
  * settles it; without one, two marker words do.
  */
 export function detectLanguage(text: string, candidates: readonly string[]): string | null {
-  const words = text.toLowerCase().match(/\p{L}+/gu) ?? []
+  const words = wordsOf(text)
   for (const language of candidates) {
     const markers = LANGUAGE_MARKERS[language]
     if (!markers) continue
     if (markers.letters.test(text)) return language
     if (words.filter((word) => markers.words.has(word)).length >= 2) return language
+  }
+  return null
+}
+
+/**
+ * The language to read a reply in. A short one often shows none ("Tak, mordo."), so it takes the
+ * language of the conversation: `before` is what was said so far, newest first. Null is the default voice.
+ */
+export function speechLanguage(reply: string, before: readonly string[], candidates: readonly string[]): string | null {
+  for (const text of [reply, ...before]) {
+    const language = detectLanguage(text, candidates)
+    if (language) return language
+    if (wordsOf(text).some((word) => ENGLISH_WORDS.has(word))) return null
   }
   return null
 }

@@ -1,5 +1,5 @@
 import type { ConversationThread, ServerEvent } from '~/shared/types'
-import { detectLanguage } from '~/shared/text'
+import { speechLanguage } from '~/shared/text'
 import { PCM_SAMPLE_RATE } from '~/shared/audio'
 import { config } from './config'
 import { conversationStore } from './conversations'
@@ -202,6 +202,8 @@ export async function processCommand(
     : null
   if (speech) session.onStopSpeech(speech.stop)
   let spokenCount = 0
+  const said = messages.flatMap((m) => (m.role !== 'system' && typeof m.content === 'string' ? [m.content] : [])).reverse()
+  const voiceOf = (reply: string): TtsOptions => voiceFor(speechLanguage(reply, said, Object.keys(config.TTS_VOICES)))
 
   let finalMessage: string
   try {
@@ -222,8 +224,7 @@ export async function processCommand(
       onSpeakChunk: (blockId, blockText) => {
         spokenCount += 1
         // a block in a language with its own voice is read by it, sentence after sentence
-        const language = detectLanguage(blockText, Object.keys(config.TTS_VOICES))
-        speech?.speak(blockId, blockText, voiceFor(language))
+        speech?.speak(blockId, blockText, voiceOf(blockText))
       },
     }, {
       baseUrl: config.AG_UI_URL ?? config.LLM_BASE_URL,
@@ -274,7 +275,7 @@ export async function processCommand(
   // hears *something* rather than silence after the spinner stops.
   if (spokenCount === 0) {
     const fallback = finalMessage || 'Done.'
-    speech?.speak(null, fallback, voiceFor(detectLanguage(fallback, Object.keys(config.TTS_VOICES))))
+    speech?.speak(null, fallback, voiceOf(fallback))
     if (!finalMessage) finalMessage = fallback
   }
 

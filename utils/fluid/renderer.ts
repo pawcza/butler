@@ -4,6 +4,7 @@ import {
   PlaneGeometry, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderTarget, WebGLRenderer,
   type IUniform,
 } from 'three'
+import { release, takeStruck } from './keys'
 import { COUNT, Liquid, type Tube } from './liquid'
 import { Pieces } from './pieces'
 import { COMPOSE, DROP_FRAG, DROP_VERT, MELT, PASS_VERT, SHRINK, SOFTEN } from './shader'
@@ -209,6 +210,13 @@ export function createFluid(canvas: HTMLCanvasElement, layout: () => FluidLayout
     camera.top = (H - view.cy) / unit
     camera.updateProjectionMatrix()
 
+    release(dt)
+    // a key struck sends a ripple out from it
+    for (const key of takeStruck()) {
+      if (pieces.shape !== 'slab') continue
+      if (key === 8) liquid.poke(0, -0.41, 0, -1.5)
+      else liquid.poke((key % 4 - 1.5) * 0.46, key < 4 ? 0.3 : -0.06, 0, -3)
+    }
     // small steps keep the springs steady when a frame is late
     for (let n = 0; n < 3; n++) pieces.flow(dt / 3, time)
     // a full shape shivers before it goes
